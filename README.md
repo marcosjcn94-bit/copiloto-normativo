@@ -35,3 +35,7 @@ cp .env.example .env          # preencher GROQ_API_KEY
 .venv/Scripts/python.exe -m copiloto.ingestao.indexacao   # baixa e indexa o corpus
 .venv/Scripts/python.exe -m uvicorn copiloto.api.main:criar_app --factory --port 8000
 ```
+
+## Licença
+
+A [licença MIT](LICENSE) cobre exclusivamente o código-fonte e a documentação originais. Dados, imagens, PDFs, pesos de modelos e materiais de terceiros ficam fora desta licença e seguem os termos aplicáveis. A licença exclui os textos, dados e exportações das fontes normativas, o conteúdo de `evals/golden.jsonl` e os diagramas gerados em `docs/diagramas/`.
