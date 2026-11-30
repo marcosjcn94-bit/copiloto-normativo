@@ -1,25 +1,6 @@
-"""Os três endpoints e os contratos que eles publicam.
-
-Este módulo é a fronteira HTTP e nada além disso: valida forma, traduz erro de
-domínio em código de status e devolve JSON. Quem sabe montar grafo, abrir índice
-e falar com o CRM é `main.py`.
-
-**Por que um `Protocol` e não o serviço concreto.** As rotas dependem de três
-verbos — responder, decidir, saúde. Depender da classe traria junto Chroma,
-FlashRank e o provedor de LLM para dentro do teste de rota, e o que se quer medir
-aqui é status HTTP e formato, não recuperação. `Copiloto` é a interface; `main.py`
-é uma implementação, o duplo do teste é outra.
-
-**Por que a interrupção é 200 e não 202.** `POST /perguntar` responde 200 com
-`estado = "aguardando_aprovacao"` quando o grafo parou no `interrupt()`. 202 diria
-"aceito, processando depois" — e não há processamento em andamento: o grafo está
-parado à espera de decisão humana, e a resposta já carrega a proposta a ser
-aprovada. Cliente nenhum precisa fazer polling; ele precisa ler `estado`.
-
-**O que a API não valida.** Injeção de prompt e PII não são checadas aqui. O
-guardrail de entrada (`grafo/guardrails.py`) é a autoridade sobre o conteúdo, e
-ele roda dentro do grafo, onde o resultado fica gravado no checkpoint e no trace.
-A API confere só forma: tamanho, tipo e padrão de identificador.
+"""HTTP contracts for questions, approvals and health checks. Routes validate requests, map
+domain errors to HTTP status codes and return JSON. A protocol allows tests to replace the
+service without constructing its graph, indexes or CRM.
 """
 
 from __future__ import annotations
@@ -36,8 +17,8 @@ from copiloto.tools.schemas import PADRAO_THREAD
 
 logger = logging.getLogger(__name__)
 
-# Os encerramentos de `EstadoDoAgente` mais o estado que só existe na API: o grafo
-# parado no `interrupt()` não encerrou, mas a requisição HTTP terminou.
+# Include graph termination states and the HTTP response state
+# for a graph that paused before reaching termination.
 Estado = Literal[
     "respondida",
     "aguardando_aprovacao",
@@ -49,30 +30,25 @@ Estado = Literal[
 
 
 class Corpo(BaseModel):
-    """Base dos contratos HTTP: fechado, como os das tools."""
+    """Base model for strict HTTP contracts."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-# --- entrada -----------------------------------------------------------------
+# Request models
 
 
 class Pergunta(Corpo):
-    """O que entra em `POST /perguntar`."""
+    """Request body for POST /perguntar."""
 
     pergunta: Annotated[str, Field(min_length=5, max_length=500)]
-    # Sem `thread_id` a API cria um: conversa nova. Com ele, o pedido continua a
-    # conversa que já está no checkpoint — é assim que o n8n reusa o contexto.
+    # Omit thread_id to start a conversation or supply an existing ID
+    # to continue from its checkpoint, including when called from n8n.
     thread_id: Annotated[str, Field(pattern=PADRAO_THREAD)] | None = None
 
 
 class Decisao(Corpo):
-    """O que entra em `POST /aprovar`. `revisor` é obrigatório de propósito.
-
-    Aprovação anônima não é aprovação humana: sem nome no registro, a autonomia
-    nível 2 vira nível 3 com etapa extra. Quem aprovou fica no estado e viaja
-    para o trace.
-    """
+    """Request body for POST /aprovar."""
 
     thread_id: Annotated[str, Field(pattern=PADRAO_THREAD)]
     aprovado: bool
@@ -80,17 +56,11 @@ class Decisao(Corpo):
     observacao: Annotated[str, Field(max_length=500)] = ""
 
 
-# --- saída -------------------------------------------------------------------
+# Response models
 
 
 class SaidaConsulta(Corpo):
-    """A resposta de `POST /perguntar`.
-
-    `trace_id` é vazio quando não há observabilidade configurada — que é operação
-    normal, não erro. Quando há, ele é o que liga esta resposta ao trace do
-    painel: sem ele, achar o trace de uma consulta específica vira garimpo por
-    horário, justamente na hora em que ninguém tem tempo de garimpar.
-    """
+    """Question response. When tracing is enabled, trace_id links the response to its trace."""
 
     thread_id: str
     trace_id: str = ""
@@ -104,7 +74,7 @@ class SaidaConsulta(Corpo):
 
 
 class SaidaDecisao(Corpo):
-    """A resposta de `POST /aprovar`. Trace próprio, mesma conversa."""
+    """Approval response. It gets a new trace within the existing conversation."""
 
     thread_id: str
     trace_id: str = ""
@@ -117,12 +87,8 @@ class SaidaDecisao(Corpo):
 
 
 class SaidaSaude(Corpo):
-    """A resposta de `GET /saude`.
-
-    Nunca devolve 5xx. Um `/saude` que responde 503 porque o CRM não está
-    configurado faz o orquestrador derrubar um container que atende perfeitamente
-    a `/perguntar` — a saúde do processo e a disponibilidade das integrações são
-    coisas diferentes, e por isso vêm em campos diferentes.
+    """Local health response. Report integration configuration separately so an optional CRM
+    does not trigger restarts of a healthy question service.
     """
 
     status: Literal["ok", "degradado"]
@@ -130,35 +96,35 @@ class SaidaSaude(Corpo):
     componentes: dict[str, Any] = Field(default_factory=dict)
 
 
-# --- erros de domínio da API -------------------------------------------------
+# Domain errors
 
 
 class ErroDeApi(RuntimeError):
-    """Erro que vira status HTTP. Subclasse define o código."""
+    """Domain exception mapped to the HTTP status provided by each subclass."""
 
     status = 500
     codigo = "erro_interno"
 
 
 class ConsultaNaoEncontrada(ErroDeApi):
-    """`thread_id` sem checkpoint: ninguém perguntou nessa conversa."""
+    """The conversation ID has no checkpoint."""
 
     status = 404
     codigo = "consulta_inexistente"
 
 
 class NadaAAprovar(ErroDeApi):
-    """A conversa existe, mas não está parada esperando decisão humana."""
+    """The conversation exists but is not waiting for approval."""
 
     status = 409
     codigo = "sem_aprovacao_pendente"
 
 
-# --- interface que as rotas consomem -----------------------------------------
+# Service protocol used by the routes
 
 
 class Copiloto(Protocol):
-    """Os três verbos. Implementado por `main.Servico` e pelos duplos de teste."""
+    """Operations implemented by the service and the test doubles."""
 
     def responder(self, pergunta: str, *, thread_id: str) -> SaidaConsulta: ...
 
@@ -174,11 +140,11 @@ def copiloto_de(request: Request) -> Copiloto:
     return servico
 
 
-# --- rotas -------------------------------------------------------------------
+# HTTP routes
 
 
 def criar_router() -> APIRouter:
-    """As rotas. Endpoint síncrono: o grafo é síncrono e o uvicorn o põe em worker."""
+    """Create synchronous routes. The graph is synchronous and runs in a worker thread."""
     router = APIRouter()
 
     @router.post("/perguntar", response_model=SaidaConsulta)
@@ -204,11 +170,8 @@ def criar_router() -> APIRouter:
 
 
 def registrar_tratadores(app: FastAPI) -> None:
-    """Erro de domínio vira status; falha de provedor vira 503, não 500.
-
-    A distinção importa para quem opera: 503 é "a Groq caiu, tente de novo"; 500
-    seria "há um bug aqui". Trocar um pelo outro manda o plantão para o lugar
-    errado.
+    """Map domain exceptions to their status codes and provider outages to HTTP 503 so
+    operators can distinguish upstream outages from internal errors.
     """
 
     @app.exception_handler(ErroDeApi)

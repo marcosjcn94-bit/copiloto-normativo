@@ -2,38 +2,24 @@
 paths: ["src/copiloto/grafo/**"]
 ---
 
-# Regras do grafo
+# Graph rules
 
-## Autonomia nível 2
+## Autonomy level 2
 
-O agente lê e propõe; **toda mutação externa exige confirmação humana**. Não interpreta a
-norma, não emite parecer, não afirma conformidade. Localiza, cita e mostra a origem.
+The agent retrieves source text and proposes actions. Every external mutation requires human confirmation. Permitted answers locate and cite the source. Legal interpretation, legal opinions, and compliance determinations are outside scope.
 
-## Estado
+## State
 
-`estado.py` define um `AgentState` tipado (`TypedDict`). Nenhum nó adiciona chave que não
-esteja declarada. Nó é função pura de estado para atualização parcial de estado.
+`estado.py` defines a typed `AgentState` with `TypedDict`. Nodes only add declared keys and return partial state updates.
 
-## Limites rígidos
+## Hard limits
 
-`max_passos` e `max_autocorrecao` vêm de `config/parametros.toml`, seção `[grafo]`. São
-limite de segurança, não sugestão: estourou, o grafo termina com fallback explícito — nunca
-continua "só mais uma vez". Mudar o valor no TOML tem que ser suficiente para mudar o
-comportamento, sem tocar em Python.
+`max_passos` and `max_autocorrecao` come from `config/parametros.toml` under `[grafo]`. End with the explicit fallback when either limit is reached. Changing these settings should require only TOML edits.
 
-## HITL
+## Human approval
 
-A aprovação usa `interrupt()` do LangGraph com checkpointer, não flag booleana nem espera
-ativa. O estado tem que sobreviver ao reinício do processo: retomar do checkpoint é o que
-prova que o HITL é real.
+Use LangGraph's `interrupt()` with a checkpointer. Approval must survive a process restart and resume from the checkpoint. A boolean flag or busy wait is insufficient.
 
 ## Guardrails
 
-`guardrails.py` roda na entrada e na saída. O **validador de citação** é obrigatório e
-determinístico: se a resposta cita artigo que não está nos trechos recuperados, a resposta é
-bloqueada. Isso é código, não prompt — prompt não é garantia.
-
-## Proibições
-
-Sem prompt que "peça" para o modelo se comportar quando existe verificação possível em
-código. Sem nó que chame outro nó direto — quem decide caminho é a aresta condicional.
+`guardrails.py` checks input and output. The deterministic citation validator blocks any response citing an article absent from retrieved text. Enforce verifiable constraints in code. Conditional edges choose the next node, keeping nodes from calling each other directly.

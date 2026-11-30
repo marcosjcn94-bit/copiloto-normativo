@@ -1,12 +1,11 @@
-"""Busca vetorial: pergunta -> embedding -> vizinhos no adapter.
+"""Embed the query and retrieve its nearest neighbors through the adapter.
 
-O que o denso resolve e o BM25 não: "requisitos para contratação de nuvem" acha
-o artigo que fala em "serviços de processamento e armazenamento de dados" sem
-compartilhar uma palavra com ele. O que ele erra e o BM25 acerta está em
-`esparso.py`.
+Semantic matches can link "requisitos para contratação de nuvem" with rules on
+"serviços de processamento e armazenamento de dados" despite vocabulary
+differences. See `esparso.py` for exact-term matching.
 
-O modelo ONNX é carregado na primeira busca e reutilizado — instanciar
-`TextEmbedding` dentro de laço estoura os 8 GB da máquina (§3.1 do briefing).
+Load and reuse the ONNX model at the first query to respect the 8 GB machine
+budget in the briefing (§3.1).
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class BuscaDensa:
-    """Vetoriza a pergunta e consulta o adapter. Não conhece o Chroma."""
+    """Embed the question and query the storage adapter."""
 
     def __init__(self, adaptador: AdaptadorVetorial, *, modelo: str) -> None:
         self._adaptador = adaptador
@@ -29,7 +28,7 @@ class BuscaDensa:
         self._embedder: Any | None = None
 
     def _carregar(self) -> Any:
-        """Carrega sob demanda, uma vez. Nunca dentro de laço."""
+        """Load the model lazily and reuse it across calls."""
         if self._embedder is None:
             from fastembed import TextEmbedding
 
@@ -38,7 +37,7 @@ class BuscaDensa:
         return self._embedder
 
     def vetorizar(self, texto: str) -> list[float]:
-        """Um texto, um vetor. `fastembed` devolve gerador de `ndarray`."""
+        """Return one vector per input text. FastEmbed yields NumPy arrays."""
         (vetor,) = self._carregar().embed([texto])
         return [float(x) for x in vetor]
 
@@ -52,5 +51,5 @@ class BuscaDensa:
         return self._adaptador.buscar(self.vetorizar(pergunta), k=k, filtro=filtro)
 
     def obter(self, ids: Sequence[str]) -> dict[str, Ocorrencia]:
-        """Hidrata ids vindos do BM25. Delegação pura — quem guarda texto é o adapter."""
+        """Delegate hydration of BM25 IDs to the adapter that stores the text."""
         return self._adaptador.obter(ids)

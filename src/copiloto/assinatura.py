@@ -1,14 +1,6 @@
-"""Assinatura do encoder que gerou o índice denso.
-
-O nome do modelo não basta para identificar um espaço vetorial: o `fastembed`
-trocou o pooling de `paraphrase-multilingual-MiniLM-L12-v2` de CLS para média
-entre 0.5 e 0.8 sem mudar o nome do modelo. Índice antigo com biblioteca nova dá
-vetores de consulta incomparáveis com os indexados — e o sintoma é recuperação
-pior, não exceção. Por isso a indexação deixa aqui quem a produziu, e a
-recuperação confere antes de abrir.
-
-Mora na raiz do pacote, e não em `recuperacao/`, porque `ingestao` também
-depende dela e a ingestão não deve importar a recuperação.
+"""Record the encoder signature for the dense index. A fastembed pooling change between
+versions 0.5 and 0.8 illustrates why the model name alone cannot identify a compatible
+vector space.
 """
 
 from __future__ import annotations
@@ -24,16 +16,16 @@ NOME_DO_ARQUIVO = "assinatura_densa.json"
 
 
 class IndiceDesatualizado(RuntimeError):
-    """O índice denso foi gerado por um encoder diferente do que vai consultar."""
+    """The query encoder differs from the one used during indexing."""
 
 
 def assinatura_atual(modelo: str) -> dict[str, str]:
-    """Quem produziria os vetores agora: nome do modelo e versão da biblioteca."""
+    """Return the current encoder model and library version."""
     return {"modelo": modelo, "fastembed": version("fastembed")}
 
 
 def gravar_assinatura(caminho: Path, *, modelo: str) -> None:
-    """Chamada pela indexação, ao lado do índice que acabou de escrever."""
+    """Write the signature beside the newly built index."""
     caminho.parent.mkdir(parents=True, exist_ok=True)
     caminho.write_text(
         json.dumps(assinatura_atual(modelo), ensure_ascii=False, indent=2),
@@ -42,10 +34,8 @@ def gravar_assinatura(caminho: Path, *, modelo: str) -> None:
 
 
 def conferir_assinatura(caminho: Path, *, modelo: str) -> None:
-    """Levanta `IndiceDesatualizado` se o índice não combina com o encoder atual.
-
-    Arquivo ausente apenas avisa: índice gerado antes desta checagem existir é
-    inconclusivo, não errado, e falhar nele inutilizaria índices legítimos.
+    """Reject an incompatible encoder. Warn when an older index lacks a signature because its
+    compatibility is unknown.
     """
     if not caminho.exists():
         logger.warning(

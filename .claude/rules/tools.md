@@ -2,50 +2,26 @@
 paths: ["src/copiloto/tools/**"]
 ---
 
-# Regras das tools
+# Tool rules
 
-## São exatamente três
+## Registry
 
-`buscar_normativo`, `consultar_catalogo`, `registrar_crm`. Continuam três depois da Fase 9 —
-a governança é endpoint HTTP e artefato de CI, não tool do agente. Criar uma quarta exige
-aprovação explícita.
+The three tools are `buscar_normativo`, `consultar_catalogo`, and `registrar_crm`. A fourth requires explicit approval. Governance uses HTTP routes and CI artifacts.
 
-## Contrato
+## Contracts
 
-Todo schema em `schemas.py`, Pydantic v2, `model_config = ConfigDict(extra='forbid')`.
-Argumento não previsto é erro de validação, não campo ignorado — é isso que torna a
-autocorreção de schema mensurável.
+Keep schemas in `schemas.py` with Pydantic v2 and `model_config = ConfigDict(extra='forbid')`. Reject unknown fields so schema correction remains measurable. Type both inputs and outputs.
 
-Entrada e saída tipadas. Nenhuma tool devolve `dict` solto.
+## Reads and writes
 
-## Leitura × escrita
+`buscar_normativo` and `consultar_catalogo` are reads and execute directly. `registrar_crm` proposes a write and requires human approval via the graph's `interrupt()`. Use an idempotency key to prevent duplicate records on retries.
 
-`buscar_normativo` e `consultar_catalogo` são leitura: executam direto.
+## Errors
 
-`registrar_crm` é **escrita**: nunca executa sozinha. Ela propõe o payload e o grafo
-interrompe para aprovação humana (`interrupt()`, Fase 5). Toda chamada carrega chave de
-idempotência — reenvio aprovado duas vezes não pode gerar dois registros.
+Use backoff and the circuit breaker in `resiliencia.py` for network failures. Return typed errors to the graph. Keep tool functions deterministic over validated inputs, without hidden side effects, global state, or LLM calls.
 
-## Erro
+## Dispatch and correction
 
-Falha de rede usa o backoff e o circuit breaker de `resiliencia.py`, nunca `try/except` local
-improvisado. Erro é devolvido tipado ao grafo, não engolido: silenciar exceção aqui vira
-alucinação lá na frente.
+`registro.py` alone converts model calls into execution. It validates inputs using the tool's Pydantic model and returns `ResultadoDeTool` with typed output or `ErroDeTool`. Model-originated validation errors stay inside this contract.
 
-## Proibições
-
-Sem efeito colateral escondido, sem estado global, sem chamada de LLM dentro de tool. Tool é
-função determinística sobre entrada validada.
-
-## Despacho e autocorreção
-
-`registro.py` é o único ponto que converte chamada crua do modelo em execução. Ele valida
-com o Pydantic da tool, executa e devolve `ResultadoDeTool` — saída tipada ou `ErroDeTool`.
-Nunca levanta exceção por culpa do modelo.
-
-O erro que volta ao modelo é JSON com campo, valor recebido e valores permitidos. Mensagem
-genérica não é erro estruturado: o modelo precisa saber **o que** corrigir, não que errou.
-
-`max_autocorrecao` vem de `[grafo]` no TOML. Falha de schema concede nova tentativa; falha
-de execução, não — argumento válido que quebrou na execução é problema do sistema, e
-reformular o argumento só queima orçamento.
+Return JSON identifying the field, received value, and permitted values. Read `max_autocorrecao` from `[grafo]`. Retry schema failures within the configured limit. Execution failures on valid arguments follow the system error path.

@@ -1,4 +1,4 @@
-"""Adapters do armazenamento vetorial. Fora daqui, ninguém importa `chromadb`."""
+"""Vector-store adapters isolate the Chroma dependency."""
 
 from copiloto.recuperacao.adapters.base import AdaptadorVetorial, Ocorrencia
 

@@ -1,20 +1,12 @@
-"""HTML de normativo do BCB -> blocos com a estrutura normativa preservada.
+"""Convert BCB regulation HTML into blocks with their legal structure intact.
 
-O documento do BCB chega como HTML de editor de texto: cada unidade normativa
-(caput de artigo, parágrafo, inciso, alínea) é um `<p>`. Este módulo transforma
-isso em blocos rotulados, porque sem o rótulo do artigo a citação é impossível e
-o projeto inteiro cai (§4.2.1 do briefing).
+The source often uses one paragraph per legal unit, including the caput,
+paragraph, numbered item, or lettered subitem. Keep normalized labels so
+citations can identify the article (§4.2.1 of the briefing).
 
-Duas armadilhas do formato tratadas aqui:
-
-* **Texto riscado.** Alteração de redação é publicada como `<s>...</s>`: a
-  redação antiga continua no documento. Indexar isso faria o copiloto citar
-  redação revogada, que é o pior erro possível neste domínio.
-* **Encoding.** A acentuação é verificada por código (`acentuacao_intacta`),
-  não por inspeção visual.
-
-Este módulo não faz rede e não conhece o formato da API — recebe HTML e devolve
-blocos.
+Struck-through text represents replaced wording and stays out of the index.
+The encoding check uses `acentuacao_intacta` to detect damaged text.
+This module processes HTML independently of network and API details.
 """
 
 from __future__ import annotations
@@ -31,18 +23,18 @@ logger = logging.getLogger(__name__)
 
 TipoBloco = Literal["capitulo", "secao", "artigo", "paragrafo", "inciso", "alinea", "outro"]
 
-# Tags que encerram uma unidade de texto no HTML do BCB.
+# Tags that end a text unit in BCB HTML.
 _TAGS_DE_BLOCO = frozenset(
     {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table"}
 )
-# Tags que marcam redação riscada (revogada ou substituída).
+# Tags for struck-through wording that was repealed or replaced.
 _TAGS_RISCADAS = frozenset({"s", "strike", "del"})
-# Normativo antigo (anos 2000) vem como texto pré-formatado: não há <p>, a
-# quebra de linha é que separa os dispositivos. Dentro de <pre> o "\n" é
-# estrutura, não espaço em branco descartável.
+# Older regulations from the 2000s are preformatted without paragraph tags.
+# Within <pre>, "\n" separates provisions
+# and needs to remain available to the parser.
 _TAGS_PRE = frozenset({"pre"})
 
-# Sequências que aparecem quando UTF-8 foi lido como latin-1 em algum ponto do caminho.
+# Sequences that indicate UTF-8 was decoded as Latin-1.
 _MOJIBAKE = ("Ã§", "Ã£", "Ã©", "Ã¡", "Ãµ", "Ãª", "Ã³", "Ã\xad", "Ã‡", "Ã‰")
 
 _RE_ARTIGO = re.compile(r"^Art\.?\s*(\d+)\s*(?:[ºo°]|\.|\b)", re.IGNORECASE)
@@ -56,10 +48,10 @@ _RE_SECAO = re.compile(r"^Se[çc][ãa]o\s+([IVXLC]+)", re.IGNORECASE)
 
 @dataclass(frozen=True, slots=True)
 class Bloco:
-    """Uma unidade normativa já classificada.
+    """Classified regulatory unit.
 
-    `rotulo` é normalizado (`Art. 3º`, `§ 1º`, `III`, `a)`) para que a citação
-    montada na Fase 5 não dependa de como o editor de texto formatou o original.
+    Normalize `rotulo` (`Art. 3º`, `§ 1º`, `III`, `a)`) so Phase 5 citations
+    remain independent of the source editor's formatting.
     """
 
     tipo: TipoBloco
@@ -70,7 +62,7 @@ class Bloco:
 
 
 class _ColetorDeLinhas(HTMLParser):
-    """Achata o HTML em linhas, preservando a informação de texto riscado."""
+    """Flatten HTML into lines while retaining whether the text was struck through."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -104,7 +96,7 @@ class _ColetorDeLinhas(HTMLParser):
             return
         if self._profundidade_riscada:
             self._riscado_no_bloco = True
-            return  # a redação substituída não entra no texto vivo
+            return  # Keep replaced wording out of the current text.
         if self._profundidade_pre and "\n" in data:
             primeiro, *resto = data.split("\n")
             self._pedacos.append(primeiro)
@@ -115,9 +107,9 @@ class _ColetorDeLinhas(HTMLParser):
         self._pedacos.append(data)
 
     def _fechar_linha(self) -> None:
-        # `texto` guarda só o que não está riscado; a linha é marcada como
-        # riscada quando o tachado consumiu tudo — é assim que uma substituição
-        # de trecho preserva o restante do dispositivo em vez de descartá-lo.
+        # `texto` retains the unstruck part of the line.
+        # Mark the line as struck only when the markup covers the entire line.
+        # A partial replacement therefore preserves the rest of the provision.
         texto = normalizar_texto("".join(self._pedacos))
         if texto:
             self.linhas.append((texto, False))
@@ -132,10 +124,10 @@ class _ColetorDeLinhas(HTMLParser):
 
 
 def normalizar_texto(bruto: str) -> str:
-    """Desfaz entidades, colapsa espaços e normaliza em NFC.
+    """Decode entities, collapse spaces, and apply NFC normalization.
 
-    NFC importa: o `ç` composto (`c` + U+0327) e o `ç` precomposto são strings
-    diferentes para o BM25 da Fase 3.
+    BM25 treats a composed `ç` (`c` plus U+0327) and the precomposed character
+    as distinct strings before normalization.
     """
     texto = unescape(bruto).replace("\xa0", " ").replace("​", "")
     texto = unicodedata.normalize("NFC", texto)
@@ -143,10 +135,9 @@ def normalizar_texto(bruto: str) -> str:
 
 
 def acentuacao_intacta(texto: str) -> bool:
-    """Falso se o texto trouxer caractere de substituição ou mojibake latin-1.
+    """Return false for replacement characters or Latin-1 mojibake.
 
-    Critério de pronto da Fase 1: acentuação quebrada para o pipeline antes de
-    qualquer indexação.
+    Phase 1 requires damaged accent encoding to stop the pipeline before indexing.
     """
     if "�" in texto:
         return False
@@ -154,7 +145,7 @@ def acentuacao_intacta(texto: str) -> bool:
 
 
 def classificar_linha(linha: str) -> tuple[TipoBloco, str, int | None]:
-    """Devolve (tipo, rótulo normalizado, número do artigo) de uma linha."""
+    """Return each line's type, normalized label, and article number."""
     if casou := _RE_ARTIGO.match(linha):
         numero = int(casou.group(1))
         return "artigo", f"Art. {numero}º", numero
@@ -174,11 +165,10 @@ def classificar_linha(linha: str) -> tuple[TipoBloco, str, int | None]:
 
 
 def _rejuntar_linhas_quebradas(linhas: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
-    """Desfaz a quebra de linha de largura fixa do texto pré-formatado.
+    """Undo fixed-width line wrapping in preformatted text.
 
-    Em `<pre>` a quebra às vezes separa dispositivos e às vezes é só o fim da
-    coluna. Uma linha que não abre dispositivo novo é continuação da anterior —
-    sem juntar, um único artigo viraria uma dúzia de chunks pela metade.
+    A line in `<pre>` continues the preceding legal unit unless it starts a new
+    unit. Rejoin continuations so a wrapped article stays together.
     """
     rejuntadas: list[tuple[str, bool]] = []
     for texto, riscado in linhas:
@@ -192,7 +182,7 @@ def _rejuntar_linhas_quebradas(linhas: list[tuple[str, bool]]) -> list[tuple[str
 
 
 def extrair_blocos(html_bruto: str) -> list[Bloco]:
-    """HTML do normativo -> blocos classificados, na ordem do documento."""
+    """Convert regulation HTML into classified blocks in document order."""
     coletor = _ColetorDeLinhas()
     coletor.feed(html_bruto)
     coletor.close()

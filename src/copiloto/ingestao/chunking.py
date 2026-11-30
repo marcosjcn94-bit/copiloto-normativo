@@ -1,12 +1,11 @@
-"""Blocos extraídos -> chunk pai (artigo) e chunk filho (unidade).
+"""Convert extracted blocks into article-level parents and unit-level children.
 
-Estratégia do §4.2.6 do briefing: **vetorizar o parágrafo, entregar o artigo**.
-O filho é pequeno, então a busca é precisa; o pai é o artigo inteiro, então o
-que chega ao LLM é coerente e citável.
+The briefing (§4.2.6) calls for embedding a paragraph and returning the whole
+article. Smaller search units improve retrieval precision. The whole article
+gives the model coherent context and a stable citation.
 
-Quebra por artigo, nunca por contagem cega de caracteres: todo chunk carrega o
-artigo, o parágrafo e o inciso a que pertence, e é essa metadata que a Fase 5
-usa para rejeitar resposta que cite artigo fora dos trechos recuperados.
+Split at article boundaries and retain article, paragraph, and item metadata.
+Phase 5 uses this metadata to reject references outside the retrieved material.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class Norma:
-    """Identificação da norma. O catálogo SQL da Fase 2 vira a fonte disso."""
+    """Regulation identity. The Phase 2 SQL catalog becomes its source."""
 
     tipo: str
     numero: str
@@ -41,29 +40,26 @@ class Norma:
         return re.sub(r"[^a-z0-9]+", "-", sem_acento.lower()).strip("-")
 
 
-# Separador dos três níveis do id: `{id_norma}::art-{n}::u{ordem}`. O id é
-# cunhado em `montar_chunks`, logo abaixo, e lido por `id_norma_do_chunk` — as
-# duas pontas ficam neste arquivo de propósito, porque uma delas mudar sem a
-# outra faria o filtro por norma calar em vez de falhar.
+# Keep the three-level ID format `{id_norma}::art-{n}::u{ordem}` here.
+# `montar_chunks` builds it and `id_norma_do_chunk` parses it.
+# Keeping these functions together helps maintain their compatibility
+# so a format change cannot silently break regulation scoping.
 SEPARADOR_DE_ID = "::"
 
 
 def id_norma_do_chunk(id_chunk: str) -> str:
-    """A norma a que um chunk pertence, lida do próprio id.
+    """Read the regulation identifier from a chunk ID.
 
-    O índice esparso guarda id e tokens, nada mais: para restringir o BM25 a uma
-    norma é preciso saber de qual norma cada id é, e perguntar isso ao vetorial
-    custaria uma ida ao adapter por busca. O id já carrega a resposta.
-
-    `tests/test_chunking.py` fecha o círculo: monta chunks de verdade e confere
-    que esta função devolve o `id_norma` que o chunk declara no campo.
+    The sparse index stores IDs and tokens. Parsing the ID keeps scoped BM25
+    queries independent of a vector-store lookup. The chunking test generates
+    real chunks and checks that this function returns their declared `id_norma`.
     """
     return id_chunk.split(SEPARADOR_DE_ID, 1)[0]
 
 
 @dataclass(frozen=True, slots=True)
 class ChunkPai:
-    """Um artigo inteiro — é isto que o LLM recebe como contexto."""
+    """Complete article supplied to the model as context."""
 
     id: str
     id_norma: str
@@ -78,7 +74,7 @@ class ChunkPai:
 
 @dataclass(frozen=True, slots=True)
 class ChunkFilho:
-    """Uma unidade normativa — é isto que vai para o índice vetorial."""
+    """Individual regulatory unit stored in the vector index."""
 
     id: str
     id_pai: str
@@ -106,10 +102,10 @@ class _ArtigoEmMontagem:
 
 
 def _metadata_do_indice(norma: Norma, rotulo: str, caput: str, texto: str) -> str:
-    """Texto que vai ao embedding: rótulo + caput + unidade.
+    """Build embedding input from the label, caput, and individual unit.
 
-    O inciso isolado ("III - manter registro...") não significa nada sem o caput
-    que o rege, e o rótulo dá ao BM25 da Fase 3 o número da norma como termo.
+    An item like "III - manter registro..." needs its governing caput for context.
+    The label also puts the regulation number into the BM25 token stream.
     """
     partes = [f"{norma.rotulo} — {rotulo}"]
     if texto != caput:
@@ -119,12 +115,12 @@ def _metadata_do_indice(norma: Norma, rotulo: str, caput: str, texto: str) -> st
 
 
 def _abre_artigo_novo(atual: _ArtigoEmMontagem | None, numero: int | None) -> bool:
-    """Falso quando o `Art. N` é artigo de outra norma citado dentro deste.
+    """Return false for a cited article from another regulation.
 
-    Normas alteradoras reproduzem o texto que alteram ("...passa a vigorar com a
-    seguinte redação: 'Art. 3º ...'"). A numeração de um normativo é estritamente
-    crescente, então um número que não avança é citação, não artigo novo — abrir
-    um chunk pai para ele criaria duas fontes com o mesmo rótulo de citação.
+    Amendments reproduce text such as "...passa a vigorar com a seguinte redação:
+    'Art. 3º ...'". Within a regulation, article numbers increase strictly. An
+    article number that repeats or decreases is treated as a citation so it
+    cannot create a second source with the same citation label.
     """
     if atual is None or numero is None:
         return True
@@ -132,11 +128,11 @@ def _abre_artigo_novo(atual: _ArtigoEmMontagem | None, numero: int | None) -> bo
 
 
 def montar_chunks(blocos: list[Bloco], norma: Norma) -> tuple[list[ChunkPai], list[ChunkFilho]]:
-    """Devolve (chunks pai, chunks filho) na ordem do documento.
+    """Return parent and child chunks in document order.
 
-    Blocos riscados são descartados: são redação substituída que o BCB mantém no
-    HTML. Blocos anteriores ao primeiro artigo (ementa, preâmbulo) não viram
-    chunk — só atualizam o capítulo e a seção correntes.
+    Discard struck-through text because it represents replaced wording.
+    Opening blocks such as the summary and preamble update the current heading
+    context before the first article and produce no article chunks.
     """
     pais: list[ChunkPai] = []
     filhos: list[ChunkFilho] = []
@@ -194,9 +190,9 @@ def montar_chunks(blocos: list[Bloco], norma: Norma) -> tuple[list[ChunkPai], li
             secao, aguardando_titulo = bloco.texto, "secao"
             continue
 
-        # O BCB publica "CAPÍTULO III" e o título dele em linhas separadas. Sem
-        # juntar as duas, o título viraria uma unidade do artigo anterior — e a
-        # metadata perderia justamente a palavra que descreve o capítulo.
+        # BCB publishes "CAPÍTULO III" and its title on separate lines.
+        # Join them so the title stays out of the prior article's units
+        # and remains available in the chapter metadata.
         if aguardando_titulo and bloco.tipo == "outro":
             if aguardando_titulo == "capitulo" and capitulo:
                 capitulo = f"{capitulo} — {bloco.texto}"
@@ -223,7 +219,7 @@ def montar_chunks(blocos: list[Bloco], norma: Norma) -> tuple[list[ChunkPai], li
             continue
 
         if atual is None:
-            continue  # ementa, preâmbulo e considerandos não são citáveis por artigo
+            continue  # Summary, preamble, and recitals have no article citation.
 
         if bloco.tipo == "paragrafo":
             paragrafo_corrente, inciso_corrente = bloco.rotulo, None

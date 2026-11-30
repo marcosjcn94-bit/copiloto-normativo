@@ -1,14 +1,4 @@
-"""Tool 2: consulta de metadado no catálogo SQL (§7 do briefing).
-
-**A decisão a defender.** "Quais normas sobre nuvem estão vigentes?" não é
-pergunta de similaridade. A resposta precisa ser *completa* e *exata*, e busca
-vetorial não garante nenhuma das duas: ela devolve os k mais parecidos, não
-todos os que satisfazem o critério. Isso é `WHERE tema = ? AND status_vigencia
-= ?`. Saber onde **não** usar RAG é o sinal mais forte de domínio de RAG.
-
-A montagem do SQL é por fragmentos fixos com parâmetros ligados. Nenhum valor de
-entrada entra na string da consulta — nem depois de validado pelo Pydantic.
-"""
+"""Query the SQL catalog for exact regulation metadata using typed filters."""
 
 from __future__ import annotations
 
@@ -44,12 +34,12 @@ def consultar_catalogo(
     catalogo: sqlite3.Connection,
     limite_padrao: int,
 ) -> SaidaConsultarCatalogo:
-    """Filtra a tabela `normas` e devolve as linhas, ordenadas da mais nova."""
+    """Filter regulations and return the newest matching rows first."""
     condicoes, valores = _condicoes(entrada)
     limite = entrada.limite if entrada.limite is not None else limite_padrao
 
     onde = f" WHERE {' AND '.join(condicoes)}" if condicoes else ""
-    # `limite + 1` para saber se cortou sem precisar de um segundo COUNT.
+    # Read one extra row to detect truncation without another count query.
     linhas = catalogo.execute(
         f"SELECT {COLUNAS} FROM normas{onde} ORDER BY ano DESC, data DESC, numero DESC LIMIT ?",
         (*valores, limite + 1),
@@ -69,7 +59,7 @@ def consultar_catalogo(
 
 
 def _condicoes(entrada: EntradaConsultarCatalogo) -> tuple[list[str], list[Any]]:
-    """Traduz os filtros em fragmentos com `?` — nunca em texto interpolado."""
+    """Build parameterized SQL clauses for each filter."""
     condicoes: list[str] = []
     valores: list[Any] = []
 
@@ -80,8 +70,8 @@ def _condicoes(entrada: EntradaConsultarCatalogo) -> tuple[list[str], list[Any]]
         condicoes.append("tipo = ?")
         valores.append(entrada.tipo)
     if entrada.numero is not None:
-        # O corpus grava tanto "4.893" quanto "85"; o ponto de milhar é
-        # cosmético e não pode decidir se a norma é achada ou não.
+        # The corpus stores regulation numbers with and without thousands separators.
+        # Ignore that punctuation for matching.
         condicoes.append("REPLACE(numero, '.', '') = ?")
         valores.append(entrada.numero.replace(".", ""))
     if entrada.status_vigencia != "todas":

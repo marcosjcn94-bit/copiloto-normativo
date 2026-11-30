@@ -1,4 +1,4 @@
-"""Observabilidade: o trace que torna o comportamento do agente auditável (Fase 7)."""
+"""Trace and observability interfaces for auditing agent execution."""
 
 from copiloto.observabilidade.tracing import (
     Observacao,

@@ -1,41 +1,37 @@
-"""O `StateGraph`, o checkpointer e a fiação das arestas.
+"""The `StateGraph`, checkpointer, and conditional edges.
 
-O desenho cabe em uma frase: **sanear, deliberar, verificar — e, se houver
-escrita, parar e esperar um humano**.
+The graph sanitizes input, deliberates, and verifies the answer. It pauses
+for human approval before performing an external write.
 
 ```
         START
           │
-        sanear ──(bloqueada)──────────────────────────► END
+        sanear ──(blocked)───────────────────────────► END
           │
           ▼
-   ┌── deliberar ──(sem base / limite de passos)──────► END
+   ┌── deliberar ──(insufficient support / step limit)► END
    │      │  ▲
    │      │  └──────────────┬─────────────┐
-   │   (propôs escrita)     │             │
+   │   (proposes write)     │             │
    │      ▼                 │             │
    │   aprovar ── interrupt()             │
-   │    │     └──(recusado)──► recusar ───┘
-   │    └──(aprovado)────────► escrever ──┘
+   │    │     └──(rejected)──► recusar ───┘
+   │    └──(approved)────────► escrever ──┘
    │
-   └──(respondeu)──► verificar ──(aprovada)──────────► END
-                         └──(reprovada, tem tentativa)──► deliberar
+   └──(answered)──► verificar ──(passes)─────────────► END
+                         └──(fails, retries remain)──► deliberar
 ```
 
-**Por que o ciclo passa sempre pela aresta.** Nenhum nó chama outro nó: cada um
-grava no estado e a condição decide. É o que permite trocar o critério de parada
-sem reescrever nó nenhum — e é o que torna o grafo desenhável, que é metade do
-valor de usar grafo em vez de um `while`.
+Nodes write state. Conditional edges determine the next step, so stopping
+criteria can change independently of node implementations.
 
-**O checkpointer não é detalhe de infraestrutura.** É ele que faz o
-`interrupt()` valer: o estado da conversa fica no SQLite, e retomar depois de o
-processo morrer continua de onde parou, sem repetir as chamadas de LLM já pagas.
+The checkpointer makes `interrupt()` resumable. SQLite persists conversation
+state so a restarted process can resume without repeating paid model calls
+that already completed.
 
-**O trace envolve cada nó, não o grafo inteiro (Fase 7).** `montar_grafo` embrulha
-cada função de nó num span antes de registrá-la. É aqui e não dentro dos nós
-porque a instrumentação é uma preocupação do desenho do grafo: um nó novo nasce
-observado sem que ninguém se lembre de instrumentá-lo, e nenhum nó ganha uma
-linha de `try/finally` que não tem a ver com o que ele decide.
+In Phase 7, `montar_grafo` wraps each node function in its own span before
+registering it. This keeps instrumentation in the graph assembly and gives
+new nodes the same trace coverage automatically.
 """
 
 from __future__ import annotations
@@ -80,10 +76,9 @@ __all__ = [
 ]
 
 
-# O que de cada atualização de estado vale a pena aparecer no trace. A lista é
-# explícita e curta de propósito: nenhuma chave que carregue texto de norma,
-# transcrição ou pergunta entra aqui. Quem quiser ler o conteúdo lê o checkpoint,
-# que fica na máquina; o trace vai para um terceiro.
+# Only explicitly allowlisted state updates enter the trace. Regulation
+# text, transcripts, and questions are available in the local checkpoint.
+# The trace is sent to a third party.
 CHAVES_OBSERVAVEIS = (
     "passo",
     "encerramento",
@@ -94,7 +89,7 @@ CHAVES_OBSERVAVEIS = (
 
 
 def _observavel(atualizacao: Mapping[str, Any]) -> dict[str, Any]:
-    """O resumo do que o nó decidiu, sem o texto do que ele leu."""
+    """Summarize the node's decisions without including the text it processed."""
     resumo = {k: atualizacao[k] for k in CHAVES_OBSERVAVEIS if k in atualizacao}
     if "trechos" in atualizacao:
         resumo["trechos_acumulados"] = len(atualizacao["trechos"])
@@ -108,11 +103,10 @@ def _observavel(atualizacao: Mapping[str, Any]) -> dict[str, Any]:
     return resumo
 
 
-# O tipo de observação de cada nó, e cada escolha diz o que o nó é. `sanear` e
-# `verificar` são `guardrail` porque é isso que eles são — e porque o Langfuse
-# deixa filtrar guardrails para medir quanto o de saída reprova. `deliberar` é
-# `agent`: é o laço que decide e chama tool, e é o nó que vira nó do agent graph.
-# `escrever` é `tool` porque é a única ação com efeito fora do processo.
+# Observation types reflect node responsibilities. Langfuse can filter
+# `sanear` and `verificar` as `guardrail` to measure output rejections.
+# `deliberar` is the `agent` that decides and calls tools. The `tool` node
+# `escrever` is the only action that reaches outside the process.
 TIPO_DO_NO: dict[str, TipoDeObservacao] = {
     "sanear": "guardrail",
     "deliberar": "agent",
@@ -124,12 +118,11 @@ TIPO_DO_NO: dict[str, TipoDeObservacao] = {
 
 
 def _observado(no: No, *, nome: str, deps: Dependencias) -> No:
-    """O mesmo nó, dentro de um span. Assinatura idêntica — o grafo não percebe.
+    """Wrap a node in a span while preserving its signature.
 
-    `GraphBubbleUp` é o canal de controle do LangGraph, e o `interrupt()` do nó
-    `aprovar` viaja por ele. Deixá-lo escapar como exceção qualquer pintaria de
-    vermelho, em todo trace com aprovação humana, justamente o nó que funcionou:
-    parar e esperar é o comportamento correto, não uma falha.
+    LangGraph uses `GraphBubbleUp` as a control signal for the `interrupt()` in
+    `aprovar`. Human approval pauses are expected control flow and should stay
+    out of span error reporting.
     """
 
     def envolvido(estado: EstadoDoAgente) -> Atualizacao:
@@ -150,7 +143,7 @@ def _observado(no: No, *, nome: str, deps: Dependencias) -> No:
 
 
 def montar_grafo(deps: Dependencias) -> StateGraph:
-    """O grafo sem checkpointer — útil para desenhar e inspecionar."""
+    """Build the graph without a checkpointer for inspection and diagrams."""
     grafo: StateGraph = StateGraph(EstadoDoAgente)
 
     for nome, no in (
@@ -176,32 +169,31 @@ def montar_grafo(deps: Dependencias) -> StateGraph:
     grafo.add_conditional_edges(
         "aprovar", rumo_apos_aprovar, {"escrever": "escrever", "recusar": "recusar"}
     )
-    # Depois de resolvida a escrita, a conversa volta ao agente: ele ainda tem de
-    # responder ao usuário, e agora sabe se gravou ou não.
+    # After the write is resolved, the agent answers the user with the
+    # recorded write outcome.
     grafo.add_edge("escrever", "deliberar")
     grafo.add_edge("recusar", "deliberar")
     return grafo
 
 
 def compilar(deps: Dependencias, *, checkpointer: SqliteSaver) -> CompiledStateGraph:
-    """O grafo pronto para rodar. Sem checkpointer o `interrupt()` não teria onde parar."""
+    """Build a runnable graph with a checkpointer for `interrupt()`."""
     return montar_grafo(deps).compile(checkpointer=checkpointer)
 
 
 def checkpointer_sqlite(caminho: Path) -> tuple[SqliteSaver, sqlite3.Connection]:
-    """Checkpointer em arquivo, mais a conexão — quem abre é quem fecha.
+    """Return a file-backed checkpointer and its connection for the caller to close.
 
-    `check_same_thread=False` porque a API da Fase 6 atende em thread de worker e
-    o mesmo checkpointer serve as duas. A conexão volta junto de propósito: um
-    checkpointer que fecha a própria conexão no `__del__` vira bug de ordem de
-    coleta, e um que nunca fecha vira arquivo travado no Windows.
+    The Phase 6 API serves requests on worker threads. `check_same_thread=False`
+    allows workers to share the checkpointer. Returning the connection assigns
+    explicit ownership and avoids garbage collection order issues or locked files
+    on Windows.
 
-    `nolock=1` na URI porque o Azure Files monta como SMB, e o lock de arquivo
-    do SQLite (fcntl por baixo) não é confiável nesse protocolo — o primeiro
-    `setup()` já falhava com `database is locked` sem nenhum segundo processo
-    disputando o arquivo. É seguro pular o lock porque a invariante já existe
-    por outro caminho: `maxReplicas: 1` no Bicep garante um único processo
-    tocando este arquivo. Em disco local (dev) o parâmetro é inofensivo.
+    Azure Files mounts over SMB. SQLite file locking uses fcntl and was observed
+    to fail at the initial `setup()` with `database is locked` even without a
+    competing process. The `nolock=1` URI parameter relies on the deployment's
+    single-process invariant, enforced by `maxReplicas: 1` in Bicep. The parameter
+    is harmless in local development.
     """
     caminho.parent.mkdir(parents=True, exist_ok=True)
     conexao = sqlite3.connect(f"file:{caminho}?nolock=1", uri=True, check_same_thread=False)

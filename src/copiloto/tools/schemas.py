@@ -1,23 +1,5 @@
-"""Contratos das três tools do §7 — Pydantic v2, `extra='forbid'`.
-
-O contrato é a fronteira entre um modelo probabilístico e um sistema
-determinístico. Quatro decisões sustentam isso, e todas valem defesa:
-
-* **`extra='forbid'`.** Argumento não previsto reprova. Ignorar campo a mais
-  esconde alucinação de parâmetro — o modelo inventa `filtro_avancado`, ninguém
-  vê, e a busca sai sem o filtro que ele julgava ter aplicado.
-* **`Literal` no que é fechado.** Tema e tipo de norma têm valores contáveis, e
-  eles vão para o JSON Schema entregue ao modelo. Enumerar no schema previne o
-  erro; validar depois só o detecta.
-* **Regex nos `str`, `ge`/`le` nos números.** Um `k` de 10.000 não é pedido
-  ambicioso, é um estouro de contexto e de custo.
-* **Saída tipada.** Nenhuma tool devolve `dict` solto; o que sai daqui é o que a
-  Fase 5 vai conferir citação por citação.
-
-Os `Literal` de domínio (`Tema`, `TipoDeNorma`) precisam ser estáticos para
-virar JSON Schema, então são a única duplicação do catálogo dentro do Python —
-e `tests/test_tools.py` falha se eles divergirem do `SELECT DISTINCT` da tabela
-`normas`.
+"""Strict Pydantic contracts for the three tools. Invalid arguments are rejected at the
+boundary between model output and deterministic operations.
 """
 
 from __future__ import annotations
@@ -26,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-# --- vocabulário fechado do domínio -----------------------------------------
+# Closed domain vocabulary
 
 Tema = Literal[
     "computacao_em_nuvem",
@@ -46,42 +28,42 @@ TipoDeNorma = Literal[
 
 StatusVigencia = Literal["vigente", "revogada"]
 
-# --- padrões de texto --------------------------------------------------------
-# Rust regex (motor padrão do Pydantic v2): sem lookahead, sem backreference. E
-# sem contador sobre classe unicode ampla — `[\w]{8,400}` estoura o limite de 10
-# MB do compilador. Comprimento é `min_length`/`max_length`; o regex diz forma.
+# Text patterns
+# The Pydantic Rust regex engine has no lookahead or backreferences.
+# Broad counted Unicode classes can exceed its compilation limit.
+# Define lengths with min_length and max_length, and use patterns for structure.
 
-# Pergunta em linguagem natural: uma linha, sem caractere de controle e sem os
-# delimitadores usados em marcação e injeção de prompt.
+# Require a single-line natural-language question with no control characters
+# or reserved markup delimiters.
 PADRAO_PERGUNTA = r"^[^\x00-\x1f<>{}\\|`]+$"
 
-# `Resolução BCB nº 85, de 2021, art. 7º` — o mesmo formato que `Trecho.citacao`
-# emite, inclusive o sufixo de revogação. O validador determinístico da Fase 5
-# confere se a citação existe; aqui só se garante que ela tem forma de citação.
+# Match the citation format emitted by the retriever,
+# including the suffix for repealed regulations. Here the schema checks
+# the format. The graph separately verifies the actual citation.
 PADRAO_CITACAO = r"^[^\x00-\x1f]+, art\. \d{1,3}[º°]?( \(REVOGADA\))?$"
 
-# Identificador de conversa do checkpointer (Fase 5) e do webhook (Fase 6).
+# Conversation identifier shared by the checkpointer and webhook.
 PADRAO_THREAD = r"^[A-Za-z0-9_-]{8,64}$"
 
-# Cliente no CRM: duas a quatro letras maiúsculas, hífen, quatro a oito dígitos.
+# CRM customer ID format.
 PADRAO_CLIENTE = r"^[A-Z]{2,4}-\d{4,8}$"
 
-# Número de norma como o BCB publica: dígitos, com ou sem separador de milhar.
+# BCB regulation number, with optional thousands separators.
 PADRAO_NUMERO_NORMA = r"^\d{1,3}(\.\d{3})*$|^\d{1,6}$"
 
-# Os tipos de norma como aparecem em texto corrido, com e sem acento. Mora aqui,
-# e não em cada consumidor, porque são dois: `grafo.guardrails` monta com ele o
-# regex de citação (norma + artigo) que confere a resposta do modelo, e
-# `tools.buscar_normativo` monta o de referência (norma sem artigo) que detecta
-# quando a pergunta já diz em que norma procurar. Duas gramáticas divergentes do
-# mesmo vocabulário dariam um par em que a busca acha a norma e o validador não
-# reconhece a citação dela — a Fase 7 já pagou uma vez por essa classe de erro.
+# Keep the regulation-type vocabulary in one place.
+# The citation guardrail uses it to recognize a regulation
+# and its article. Retrieval uses the same vocabulary
+# to recognize references that omit the article.
+# A mismatch could let the retriever find a regulation
+# whose citation the verifier cannot recognize,
+# as an earlier evaluation demonstrated.
 PADRAO_TIPOS_NORMA = (
     r"Resolu[çc][ãa]o(?:\s+(?:BCB|CMN))?|Circular|Instru[çc][ãa]o\s+Normativa(?:\s+BCB)?"
 )
 
-# Ano: 1988 é o piso do arcabouço regulatório vigente; o teto dá folga para
-# norma publicada com vigência futura sem virar manutenção anual.
+# The year range starts at 1988 and allows future effective dates
+# without an annual configuration change.
 ANO_MINIMO = 1988
 ANO_MAXIMO = 2100
 

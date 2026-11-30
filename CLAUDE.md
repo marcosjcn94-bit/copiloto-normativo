@@ -1,115 +1,68 @@
-# Copiloto Normativo BCB — convenções do projeto
+# BCB Regulatory Copilot — project conventions
 
-Fonte de verdade das decisões: `BRIEFING_COPILOTO_NORMATIVO.md`. Este arquivo é o resumo
-operacional; em caso de conflito, vale o briefing.
+The decision record is `BRIEFING_COPILOTO_NORMATIVO.md`. This file summarizes operating rules. If they conflict, follow the briefing.
 
-## O que é
+## Project scope
 
-Copiloto que responde perguntas sobre normas do BCB citando **norma, artigo e status de
-vigência**, com a citação verificada por código antes de chegar ao usuário. Autonomia nível 2:
-lê e propõe; toda escrita externa (CRM) passa por aprovação humana.
+Answer questions about BCB regulations with the regulation, article, and status. Code checks the citation before the user receives the answer. The system operates at autonomy level 2. It reads and proposes actions, and every external CRM write requires human approval. Permitted tasks are retrieval, citation, and status reporting. Legal interpretation, opinions, and compliance determinations are outside scope.
 
-Não interpreta a norma, não dá parecer jurídico, não afirma conformidade.
+## Context management
 
-## Economia de contexto — regras duras
+- Keep regulatory excerpts, chunks, and embeddings out of chat. Report counts, use `LIMIT 3`, or provide only IDs.
+- Develop against the three phase 1 regulations. Use the full corpus only after the small pipeline passes.
+- Make focused diffs. For an error, share only the last traceback line.
+- Work on one phase per session. Commit at closeout and report the result in up to five lines.
 
-* **Nunca imprimir trecho de norma, chunk ou embedding no chat.** Usar contagem, `LIMIT 3` ou
-  só os IDs.
-* **Desenvolver sempre sobre os 3 normativos da Fase 1.** Corpus completo só com o pipeline
-  verde na amostra.
-* **Editar por diff**, nunca reescrever arquivo inteiro.
-* Ao encontrar erro, colar **só a última linha** do traceback.
-* **Uma fase por sessão.** Ao terminar: commitar e reportar em até 5 linhas.
+## Project rules
 
-## Regras de projeto
+- Ask before adding a dependency or a file outside the approved tree. The closed stack and tree appear in briefing sections 3 and 5.
+- Develop with a Python process, embedded Chroma, and SQLite. The machine has 8 GB and does not need the full Docker Compose stack for development.
+- Load one ONNX model at a time. FastEmbed and FlashRank share CPU `onnxruntime`. GPU variants are outside scope.
+- Keep `/data`, `/indices`, and `.env` ignored by Git.
+- Put behavior settings in `config/parametros.toml`. Parameter changes should require no Python edits.
+- Put module rules in a path-scoped file under `.claude/rules/`. Put multistep routines in `.claude/skills/`.
 
-* Não instalar dependência nova sem perguntar. A lista fechada está no §3 do briefing.
-* Não criar arquivo fora da árvore do §5 do briefing sem perguntar.
-* Não subir o `docker-compose` inteiro no desenvolvimento. Dev = processo Python + Chroma
-  embutido + SQLite, sem container. A máquina tem 8 GB.
-* Um único modelo ONNX carregado por vez. `fastembed` e `FlashRank` compartilham o
-  `onnxruntime` — nunca instalar variantes GPU.
-* `/data`, `/indices` e `.env` ficam no `.gitignore`.
-* Parâmetro de comportamento vive em `config/parametros.toml`. Mudar valor lá nunca deve
-  exigir mexer no Python.
-* Regra que vale só para um módulo vai para `.claude/rules/` com `paths`, não para este
-  arquivo.
-* Rotina de várias etapas vira skill em `.claude/skills/`, não texto aqui.
+## Approved stack
 
-## Stack (fechada)
+Python 3.11–3.13, LangGraph, Groq as primary LLM, Ollama `qwen2.5:3b` as a portability plan, FastEmbed (ONNX/CPU), `rank_bm25`, FlashRank, local Chroma and an Azure AI Search adapter, SQLite for development and PostgreSQL in the original Azure design, FastAPI, `httpx`, Pydantic v2, self-hosted n8n, Langfuse Cloud, pytest, Ruff, Azure Container Apps, and GitHub Actions. The budget requires free CPU tooling within 8 GB of RAM. See the resolved Azure storage decision below.
 
-Python 3.11–3.13 · LangGraph · Groq (LLM primário) · Ollama `qwen2.5:3b`
-(portabilidade) · `fastembed` (ONNX/CPU) · `rank_bm25` · FlashRank · Chroma local
-(+ adapter Azure AI Search) · SQLite no dev / PostgreSQL no Azure · FastAPI · `httpx` ·
-Pydantic v2 · n8n self-hosted · Langfuse Cloud · pytest · ruff · Azure Container Apps ·
-GitHub Actions.
-
-Restrição inegociável: tudo gratuito, CPU, 8 GB de RAM.
-
-## Comandos
+## Commands
 
 ```bash
-.venv/Scripts/python.exe -m pytest      # testes
+.venv/Scripts/python.exe -m pytest          # tests
 .venv/Scripts/python.exe -m ruff check .    # lint
-.venv/Scripts/python.exe -m ruff format .   # formatação
+.venv/Scripts/python.exe -m ruff format .   # format
 
-.venv/Scripts/python.exe evals/rodar.py --camada 1   # o que o CI roda, sem corpus
-.venv/Scripts/python.exe evals/rodar.py --todas      # + recuperação e juiz (custa chamada)
-.venv/Scripts/python.exe evals/ablacao.py            # regera evals/ablacao.md
+.venv/Scripts/python.exe evals/rodar.py --camada 1   # CI checks without the corpus
+.venv/Scripts/python.exe evals/rodar.py --todas      # adds retrieval and judge; makes provider calls
+.venv/Scripts/python.exe evals/ablacao.py            # regenerates evals/ablacao.md
 .venv/Scripts/python.exe evals/ablacao.py --varredura # k x score_minimo (~35 min)
 ```
 
-Trace do Langfuse é opcional e exige o extra: `pip install -e ".[obs]"`. Sem ele, ou sem
-`LANGFUSE_*` no ambiente, o copiloto responde igual e não emite trace — `GET /saude` diz
-qual dos dois falta.
+Langfuse tracing is optional and requires `pip install -e ".[obs]"`. The copilot still answers when the package or `LANGFUSE_*` settings are unavailable. `GET /saude` reports which is absent.
 
-## Estilo de código
+## Code style
 
-* Nomes de domínio em português (`buscar_normativo`, `consultar_catalogo`); termos técnicos
-  consagrados ficam em inglês (`chunk`, `rerank`, `checkpointer`).
-* Contratos de tool em Pydantic v2 com `extra='forbid'`.
-* Interfaces por `Protocol` (provedor de LLM, adapter vetorial), nunca herança concreta.
-* Sem `print` em código de produção — logging estruturado.
-* `line-length = 100`, ruff com `E,F,I,UP,B,SIM`.
+- Keep Portuguese domain names such as `buscar_normativo` and `consultar_catalogo`. Use standard English terms such as `chunk`, `rerank`, and `checkpointer`.
+- Define Pydantic v2 tool contracts with `extra='forbid'`.
+- Use `Protocol` interfaces for LLM providers and vector adapters.
+- Use structured logging for production code. Ruff uses line length 100 and `E,F,I,UP,B,SIM`.
 
-## Fases
+## Phases
 
-Executar em ordem, sem avançar sem o critério de pronto verde (`fases_de_execuçao.md`).
+Follow [execution phases](fases_de_execuçao.md) and require each acceptance check to pass before advancing.
 
-0 setup · 1 fatia fina · 2 corpus + catálogo SQL · 3 recuperação híbrida · 4 tools ·
-5 grafo/HITL/guardrails · 6 API+webhook+CRM falso · 7 observabilidade/evals/CI ·
-8 deploy Azure + README · 9 governança de IA.
+0 setup · 1 thin slice · 2 corpus and SQL catalog · 3 hybrid retrieval · 4 tools · 5 graph, HITL, and guardrails · 6 API, webhook, and mock CRM · 7 observability, evaluation, and CI · 8 Azure deployment and README · 9 AI governance.
 
-## Pendências a resolver antes da fase que depende delas
+## Decisions to verify before dependent work
 
-1. ~~Endpoint de normas do BCB.~~ Resolvida na Fase 2 e reverificada em 10/09/2026: **há
-   JSON estável**. `exibenormativo` (`p1` = tipo, `p2` = número) devolve `conteudo[]` com
-   `Texto`, `Revogado` e `Data`. `buscanormativos` exige `querytext`, `startrow` e
-   `rowlimit`. As URLs vivem em `config/corpus.toml` `[fonte]`, nunca no Python, e o
-   contrato está fixado nos testes `rede` de `tests/test_coleta.py`.
-2. ~~URL corrente do GitHub Models.~~ Resolvida na Fase 4: produto encerrado em 30/07/2026;
-   provedor primário passou a ser a Groq (`llm/groq.py`).
-3. ~~Free tier de PostgreSQL na região Azure escolhida.~~ Resolvida na Fase 8 em
-   11/09/2026: a Microsoft **não publica** as regiões do trial (o gate é no portal, na
-   criação) e o benefício dura 12 meses, contra a franquia permanente do Container Apps.
-   Acionado o fallback do §10.2: SQLite em Azure Files, `maxReplicas: 1` por causa do
-   lock sobre SMB. Junto caiu o ACR, que não tem free tier — a imagem vai para o GHCR.
-   As duas trocas estão no README e em `infra/main.bicep`.
-4. ~~Material público da SPREAD sobre NEXT.AI e GABBI.~~ **Reverificada na Fase 9, em
-   11/09/2026.** `spread.com.br/next-ai/` ficou atrás de um desafio anti-bot (não
-   contornado); a confirmação veio de buscas que indexaram o conteúdo público da página, que
-   ainda descrevem os cinco pilares e as capacidades da GABBI como o §16.7 já previa. O
-   aviso de contrato inferido está em `docs/GABBI_READY.md`, junto do detalhe de como a
-   verificação foi feita.
+1. **BCB endpoints.** Resolved in phase 2 and rechecked on 2026-09-10. `exibenormativo` takes type in `p1` and number in `p2`, returning `conteudo[]` with `Texto`, `Revogado`, and `Data`. `buscanormativos` expects `querytext`, `startrow`, and `rowlimit`. URLs live in `config/corpus.toml` under `[fonte]`. The network tests in `tests/test_coleta.py` record the contract.
+2. **GitHub Models.** Resolved in phase 4. The original project record says the product ended on 2026-07-30. The primary provider became Groq in `llm/groq.py`.
+3. **PostgreSQL free tier.** Resolved in phase 8 on 2026-09-11. The record says Microsoft's regional availability had to be checked in the creation portal and the benefit lasted 12 months. The project used SQLite on Azure Files with `maxReplicas: 1` because of SMB locking. GHCR replaced ACR. See briefing section 10.2 and `infra/main.bicep`.
+4. **SPREAD public information.** Rechecked in phase 9 on 2026-09-11. An automated challenge blocked direct access to `spread.com.br/next-ai/`. Indexed public descriptions supported the existing mapping of five pillars and GABBI capabilities. See the inferred-contract note and source method in `docs/GABBI_READY.md`.
 
-Nenhuma pode ser resolvida de memória. Verificar e reportar antes de prosseguir.
+Verify and report with evidence before dependent work.
 
-## Achado da Fase 9 que muda o desenho original
+## Phase 9 inventory correction
 
-O §16.1 do briefing previa 4 sistemas na frota (`groq`, `azure_openai`, `ollama`,
-`eval-judge/camada-3`). `azure_openai.py` e `ollama.py` nunca existiram no repositório —
-`api/main.py::provedor_do_ambiente` falha alto de propósito se alguém os pedir. Decisão
-tomada com o operador: `governanca/inventario.py` varre e inventaria só o real (`groq` +
-`eval-judge/camada-3`); os outros dois entram na ficha como `implementado: false`, nunca
-como entrada fictícia. `pyyaml` foi aprovado como única exceção à lista fechada do §3, para
-`governanca/ficha.py` carregar `config/governanca.yaml` inteiro num modelo Pydantic.
+Briefing section 16.1 anticipated four systems, `groq`, `azure_openai`, `ollama`, and `eval-judge/camada-3`. Only Groq and the evaluation judge are implemented. `api/main.py::provedor_do_ambiente` rejects requests for the other providers. The operator approved inventorying only implemented systems in `governanca/inventario.py` and recording the other two as `implementado: false` in the system record. `pyyaml` was approved as the sole addition to the original stack so `governanca/ficha.py` can load `config/governanca.yaml` into a Pydantic model.

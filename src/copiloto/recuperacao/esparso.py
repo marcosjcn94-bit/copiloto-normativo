@@ -1,13 +1,9 @@
-"""Busca léxica (BM25) sobre o índice esparso gravado pela Fase 2.
+"""Run lexical BM25 against the sparse index written during Phase 2.
 
-A razão de existir, em uma frase: **embedding não distingue `4.658` de `4.568`.**
-Num corpus em que a pergunta frequentemente é "o que diz a Resolução nº 4.893",
-o termo exato é a informação mais valiosa que existe, e é a única que a
-similaridade semântica joga fora.
-
-Devolve `(id, score)` e nada mais. O texto do trecho vive no armazenamento
-vetorial e é hidratado pelo `retriever` através do adapter — assim este módulo
-não conhece Chroma nem duplica documento em disco.
+Exact terms matter for citations such as "o que diz a Resolução nº 4.893".
+Lexical search distinguishes identifiers such as `4.658` and `4.568`.
+Return pairs of IDs and scores. The retriever obtains passage text from
+the vector adapter before reranking.
 """
 
 from __future__ import annotations
@@ -25,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 class BuscaEsparsa:
-    """BM25 reconstruído a partir do corpus tokenizado em `indices/bm25.json`."""
+    """BM25 rebuilt from the tokenized corpus in `indices/bm25.json`."""
 
     def __init__(self, ids: list[str], tokens: list[list[str]]) -> None:
         if len(ids) != len(tokens):
@@ -37,11 +33,10 @@ class BuscaEsparsa:
 
     @classmethod
     def carregar(cls, caminho: Path) -> BuscaEsparsa:
-        """Lê o JSON gravado pela indexação.
+        """Read the indexing output and rebuild BM25 from JSON.
 
-        JSON e não `pickle` — desserializar `pickle` executa código, e um índice
-        é arquivo. O objeto BM25 é reconstruído aqui em vez de vir do disco, o
-        que também evita amarrar o arquivo à versão da biblioteca.
+        The portable token representation avoids version-bound serialized objects
+        and pickle deserialization's code execution behavior.
         """
         payload = json.loads(caminho.read_text(encoding="utf-8"))
         return cls(list(payload["ids"]), [list(t) for t in payload["tokens"]])
@@ -50,8 +45,8 @@ class BuscaEsparsa:
         if self._indice is None:
             from rank_bm25 import BM25Okapi
 
-            # BM25Okapi divide pelo comprimento médio dos documentos: corpus
-            # vazio viraria divisão por zero lá dentro, então barra aqui.
+            # BM25Okapi divides by average document length.
+            # Reject an empty corpus before it can divide by zero.
             if not self._tokens:
                 raise ValueError("indice esparso vazio — rodar a indexacao da Fase 2 antes")
             self._indice = BM25Okapi(self._tokens)
@@ -61,11 +56,9 @@ class BuscaEsparsa:
         return len(self._ids)
 
     def ids_da_norma(self, id_norma: str) -> frozenset[str]:
-        """Os ids do índice que pertencem a uma norma, para `ids_permitidos`.
+        """Return index IDs in a regulation for `ids_permitidos`.
 
-        Fica aqui, e não em quem chama, porque `self._ids` é o único lugar do
-        processo que sabe o que o índice esparso contém — e o mapa é montado uma
-        vez por norma, não a cada busca.
+        The sparse index owns its ID list and builds each regulation's mapping once.
         """
         if self._por_norma is None:
             agrupado: dict[str, set[str]] = {}
@@ -81,16 +74,12 @@ class BuscaEsparsa:
         k: int,
         ids_permitidos: Container[str] | None = None,
     ) -> list[tuple[str, float]]:
-        """Os `k` melhores `(id, score)`, do maior score ao menor.
+        """Return the highest-scoring `k` pairs of ID and score.
 
-        A pergunta passa pela mesma tokenização do índice — se as duas pontas
-        divergirem, o BM25 não acha nada e o erro é silencioso.
-
-        `ids_permitidos` restringe o universo **antes** do corte em `k`, e essa
-        ordem é o ponto. Filtrar depois devolveria só os documentos da norma que
-        por acaso entrassem no top-`k` global — numa pergunta cujo vocabulário é
-        comum a meio corpus, nenhum. Como `get_scores` já pontua todos os
-        documentos de qualquer jeito, restringir antes não custa nada a mais.
+        Use the indexing tokenizer to keep terms aligned. Restrict to
+        `ids_permitidos` before selecting the top `k`, so other regulations cannot
+        crowd out matches from the scoped regulation. `get_scores` already scores
+        all indexed documents.
         """
         consulta = tokenizar(pergunta)
         if not consulta:
@@ -100,6 +89,6 @@ class BuscaEsparsa:
         if ids_permitidos is not None:
             pares = ((id_, s) for id_, s in pares if id_ in ids_permitidos)
         ordenados = sorted(pares, key=lambda par: -par[1])
-        # Score zero significa nenhum termo em comum: é ruído entrando na fusão
-        # com posto alto, e posto é tudo que o RRF olha.
+        # A zero score represents no shared term.
+        # Exclude it so RRF cannot promote an irrelevant hit on rank alone.
         return [(id_, float(score)) for id_, score in ordenados[:k] if score > 0.0]

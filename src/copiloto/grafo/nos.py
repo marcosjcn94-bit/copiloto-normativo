@@ -1,19 +1,15 @@
-"""Os nós do grafo. Cada um é função de estado para atualização parcial de estado.
+"""Graph nodes that read state and return partial state updates.
 
-**Nenhum nó chama outro nó.** Quem decide caminho é a aresta condicional, em
-`grafo.py`; aqui só se decide *o que registrar no estado*. Por isso as funções de
-rumo (`rumo_apos_*`) também moram neste módulo: elas leem estado e devolvem o
-nome do próximo destino, sem executar nada.
+Conditional edges in `grafo.py` choose which node runs next. The nodes record
+updates. The routing helpers (`rumo_apos_*`) live here and read state to return
+a destination name.
 
-**Autonomia nível 2.** Existe exatamente um ponto de escrita externa (`escrever`)
-e ele só é alcançável pela aresta que sai de `aprovar`, que por sua vez só
-devolve controle depois do `interrupt()`. Não há caminho de código em que o
-modelo alcance o CRM sozinho — a tool que ele enxerga produz uma *proposta*.
+Level 2 autonomy has one external write point, `escrever`. The path to it
+passes through `aprovar` and its `interrupt()`. The model-facing tool produces
+a proposal for human review.
 
-**Dependência entra por parâmetro.** Provedor, registro de tools e escritor do
-CRM chegam em `Dependencias`; o estado guarda só dado serializável. Estado com
-conexão dentro não atravessa um reinício de processo, e atravessar é o critério
-de pronto da fase.
+`Dependencias` supplies the provider, tool registry, and CRM writer. State
+contains serializable data so it can survive a process restart.
 """
 
 from __future__ import annotations
@@ -45,17 +41,14 @@ from copiloto.tools.schemas import (
 
 logger = logging.getLogger(__name__)
 
-# O prompt orienta; ele não garante. Tudo que pode ser conferido por código está
-# em `guardrails.py`, e o que está escrito aqui é o que não dá para verificar:
-# a divisão de trabalho entre as tools e o tom da resposta.
+# The prompt describes tool responsibilities and response tone.
+# Code verifies enforceable properties in `guardrails.py`.
 #
-# **Os nomes das tools vêm das próprias tools, e isso custou um defeito para ser
-# aprendido.** Escritos à mão, este prompt mandava o modelo chamar
-# `consultar_catalogo_normas` e `registrar_consulta_crm`, que não existem no
-# registro: toda pergunta de metadado gastava uma volta inteira do grafo em
-# `tool_desconhecida` antes de a autocorreção acertar o nome. Nenhum teste pegou,
-# porque os testes montam registro próprio. Agora o nome é o mesmo objeto nos dois
-# lados, e `evals/rodar.py` verifica a correspondência a cada push.
+# Tool names come from the tool definitions. Hard-coded names previously
+# caused metadata queries to spend one turn on `tool_desconhecida` before
+# self-correction. Tests used their own registries and missed the mismatch.
+# The prompt and registry now use the same object. `evals/rodar.py` verifies
+# the correspondence on every push.
 PROMPT_SISTEMA = (
     "Você é um copiloto normativo do Banco Central do Brasil. Responde localizando a norma, "
     "o artigo e o status de vigência, sempre citando a fonte.\n"
@@ -78,10 +71,10 @@ PROMPT_SISTEMA = (
 
 @dataclass(frozen=True, slots=True)
 class ParametrosDoGrafo:
-    """A seção `[grafo]` do TOML mais a temperatura, que é de `[llm]`.
+    """The TOML `[grafo]` section and the temperature from `[llm]`.
 
-    São limite de segurança, não sugestão: estourou, o grafo termina com fallback
-    explícito. Mudar o número no TOML muda o comportamento sem tocar em Python.
+    Exceeding a safety limit ends the graph with an explicit fallback. Values in
+    TOML control the limits without changes to Python code.
     """
 
     max_passos: int
@@ -91,22 +84,21 @@ class ParametrosDoGrafo:
 
 
 def carregar_parametros(caminho: Path) -> ParametrosDoGrafo:
-    """Lê `config/parametros.toml`. Chave a mais ou a menos falha aqui."""
+    """Read `config/parametros.toml` and reject missing or unexpected keys."""
     dados = tomllib.loads(caminho.read_text(encoding="utf-8"))
     return ParametrosDoGrafo(**dados["grafo"], temperatura=dados["llm"]["temperatura"])
 
 
 @dataclass(frozen=True, slots=True)
 class Dependencias:
-    """O que os nós precisam e o estado não pode carregar.
+    """Dependencies that stay outside serialized state.
 
-    `escrever` é `None` por padrão de propósito: um ambiente que não configurou o
-    CRM não escreve, e diz que não escreveu. O padrão silencioso seria escrever.
+    `escrever` defaults to `None`. An environment without a configured CRM
+    reports that the write did not occur.
 
-    `sessao` é a da Fase 7 e é dependência pela mesma razão que o provedor: ela
-    vale por execução (carrega o `thread_id` no trace) e não é serializável, então
-    não pode morar no estado. O padrão é a sessão nula — montar grafo sem falar de
-    observabilidade continua sendo possível, que é o que quase todo teste faz.
+    The Phase 7 `sessao` is per run and carries the `thread_id` into the trace.
+    It is non-serializable, so it is injected like the provider. A null session
+    allows tests and other callers to construct the graph without observability.
     """
 
     provedor: ProvedorLLM
@@ -120,11 +112,11 @@ Atualizacao = dict[str, Any]
 No = Callable[[EstadoDoAgente], Atualizacao]
 
 
-# --- entrada -----------------------------------------------------------------
+# --- Input -------------------------------------------------------------------
 
 
 def sanear(estado: EstadoDoAgente) -> Atualizacao:
-    """Guardrail de entrada. Roda antes de qualquer chamada paga."""
+    """Apply input guardrails before making a paid call."""
     saneamento = sanear_pergunta(estado.get("pergunta", ""))
     atualizacao: Atualizacao = {
         "pergunta": saneamento.texto,
@@ -144,11 +136,11 @@ def rumo_apos_sanear(estado: EstadoDoAgente) -> str:
     return "fim" if estado.get("encerramento") else "deliberar"
 
 
-# --- deliberação -------------------------------------------------------------
+# --- Deliberation ------------------------------------------------------------
 
 
 def criar_deliberar(deps: Dependencias) -> No:
-    """Uma volta do agente: gerar, despachar tools, colher o que voltou."""
+    """Run one agent turn: generate, dispatch tool calls, and collect results."""
 
     def deliberar(estado: EstadoDoAgente) -> Atualizacao:
         passo = estado.get("passo", 0) + 1
@@ -164,9 +156,9 @@ def criar_deliberar(deps: Dependencias) -> No:
             Mensagem.sistema(PROMPT_SISTEMA),
             Mensagem.usuario(estado.get("pergunta", "")),
         ]
-        # O span envolve o trabalho de verdade, não o resumo dele: a geração que o
-        # `ProvedorRastreado` abre aninha aqui dentro, então o trace mostra quanto
-        # da volta foi LLM e quanto foi execução de tool.
+        # The span contains the actual work. The generation span from
+        # `ProvedorRastreado` nests here so the trace separates time spent in the LLM
+        # from time spent executing tools.
         with deps.sessao.no("deliberar.ciclo", tipo="chain") as observacao:
             ciclo = executar_com_autocorrecao(
                 deps.provedor,
@@ -203,15 +195,13 @@ def criar_deliberar(deps: Dependencias) -> No:
 
 
 def _resumo_do_ciclo(ciclo) -> dict[str, Any]:
-    """O resumo da volta: o que foi chamado e o que reprovou.
+    """Summarize the tools called in this turn and any failures.
 
-    Aqui só cabe contagem e nome. O conteúdo dos trechos aparece um nível abaixo,
-    na observação de cada tool e na entrada da geração — que é onde ele significa
-    alguma coisa, porque é lá que se lê *o que o modelo tinha em mãos* ao decidir.
-    Repetir isso no resumo do nó só inflaria o payload.
+    The summary includes only names and counts. Retrieved excerpts appear in
+    individual tool observations and generation inputs, where they show what
+    the model had available. Repeating them here would inflate the payload.
 
-    O que este resumo alimenta é a taxa de erro de tool medida em
-    `evals/rodar.py`: `SessaoContadora` lê exatamente estas chaves.
+    `SessaoContadora` in `evals/rodar.py` reads these keys to measure tool errors.
     """
     return {
         "tools_chamadas": [r.tool for r in ciclo.resultados],
@@ -224,11 +214,10 @@ def _resumo_do_ciclo(ciclo) -> dict[str, Any]:
 
 
 def _acumular_trechos(estado: EstadoDoAgente, resultados) -> list[dict[str, Any]]:
-    """Os trechos desta execução, sem repetir.
+    """Accumulate unique excerpts for this run.
 
-    Acumular é o que dá sentido ao validador: a resposta pode citar trecho de um
-    passo anterior, e a conferência é contra tudo que foi recuperado na execução,
-    não só na última busca.
+    The validator checks all excerpts retrieved during this run so the answer
+    can cite an excerpt retrieved in an earlier turn.
     """
     trechos = list(estado.get("trechos", []))
     vistos = {t["id"] for t in trechos}
@@ -243,7 +232,7 @@ def _acumular_trechos(estado: EstadoDoAgente, resultados) -> list[dict[str, Any]
 
 
 def _proposta_de(resultados) -> dict[str, Any] | None:
-    """A última proposta de escrita da volta, se houve alguma."""
+    """Return the latest write proposal from this turn, when present."""
     for resultado in reversed(list(resultados)):
         if isinstance(resultado.saida, PropostaDeRegistro):
             return resultado.saida.model_dump(mode="json")
@@ -260,11 +249,11 @@ def rumo_apos_deliberar(estado: EstadoDoAgente) -> str:
     return "deliberar"
 
 
-# --- verificação de saída ----------------------------------------------------
+# --- Output validation ------------------------------------------------------
 
 
 def criar_verificar(deps: Dependencias) -> No:
-    """Guardrail de saída: citação órfã reprova e força reescrita."""
+    """Reject unsupported citations and require a rewrite."""
 
     def verificar(estado: EstadoDoAgente) -> Atualizacao:
         trechos = [TrechoCitado(**t) for t in estado.get("trechos", [])]
@@ -278,7 +267,7 @@ def criar_verificar(deps: Dependencias) -> No:
             extra={"motivo": veredito.motivo, "tentativa": tentativa},
         )
         if tentativa >= deps.parametros.max_tentativas_resposta:
-            # Dizer "não sei" é resposta. Insistir sem base é o que o projeto não faz.
+            # Insufficient support is a valid answer and ends the search.
             return {
                 "tentativa_resposta": tentativa,
                 "resposta": SEM_BASE_NORMATIVA,
@@ -305,11 +294,11 @@ def rumo_apos_verificar(estado: EstadoDoAgente) -> str:
 
 
 def aprovar(estado: EstadoDoAgente) -> Atualizacao:
-    """Para aqui e espera o humano. É `interrupt()`, não flag nem espera ativa.
+    """Pause for human input by calling `interrupt()`.
 
-    Na retomada o LangGraph **re-executa este nó desde o início** e `interrupt()`
-    devolve o valor enviado. Por isso não pode existir efeito colateral antes da
-    chamada: o que estiver acima dela acontece duas vezes.
+    On resume, LangGraph reruns this node from the start and `interrupt()` returns
+    the supplied value. Keep side effects after the call because any earlier
+    operations will run twice.
     """
     decisao = interrupt(
         {
@@ -323,7 +312,7 @@ def aprovar(estado: EstadoDoAgente) -> Atualizacao:
 
 
 def _decisao(bruta: Any) -> dict[str, Any]:
-    """Normaliza o que o humano mandou. `True` e `{'aprovado': True}` valem o mesmo."""
+    """Normalize human input. `True` and `{'aprovado': True}` are equivalent."""
     if isinstance(bruta, bool):
         return {"aprovado": bruta, "revisor": "", "observacao": ""}
     if isinstance(bruta, Mapping):
@@ -332,7 +321,7 @@ def _decisao(bruta: Any) -> dict[str, Any]:
             "revisor": str(bruta.get("revisor", "")),
             "observacao": str(bruta.get("observacao", "")),
         }
-    # Qualquer outra coisa é recusa: aprovação exige forma reconhecível.
+    # Approval requires a recognized value. Other inputs count as rejection.
     return {"aprovado": False, "revisor": "", "observacao": f"decisão ilegível: {bruta!r}"}
 
 
@@ -342,7 +331,7 @@ def rumo_apos_aprovar(estado: EstadoDoAgente) -> str:
 
 
 def criar_escrever(deps: Dependencias) -> No:
-    """O único ponto de escrita externa do sistema."""
+    """Perform the system's only external write."""
 
     def escrever(estado: EstadoDoAgente) -> Atualizacao:
         proposta = PropostaDeRegistro(**(estado.get("proposta") or {}))
@@ -357,8 +346,8 @@ def criar_escrever(deps: Dependencias) -> No:
             try:
                 saida = deps.escrever(proposta)
             except ErroDeCrm as erro:
-                # Falha de escrita não vira sucesso silencioso: fica no estado e
-                # na transcrição, e o modelo responde sabendo que não gravou.
+                # Record failed writes in state and the transcript so the model can tell
+                # the user that no write occurred.
                 logger.error("escrita no crm falhou", extra={"erro": str(erro)})
                 registro = {
                     "registrado": False,
@@ -379,7 +368,7 @@ def criar_escrever(deps: Dependencias) -> No:
 
 
 def recusar(estado: EstadoDoAgente) -> Atualizacao:
-    """O humano disse não. A proposta morre aqui e a conversa continua."""
+    """Discard the rejected proposal and continue the conversation."""
     nota = (
         "O humano recusou o registro no CRM; nada foi gravado. "
         "Responda ao usuário sem registrar a consulta."

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "dataflow",
   "meta": {
-    "title": "Fluxo de dados normativos",
+    "title": "Regulatory data flow",
     "quality_profile": "showcase",
     "viewBox": [
       1080,
@@ -11,18 +11,18 @@
     "views": [
       {
         "id": "ingestao",
-        "label": "Ingestão (build)",
+        "label": "Ingestion (build)",
         "focus": [
           "bcb",
           "coleta",
           "indices",
           "catalogo"
         ],
-        "note": "Roda no build da imagem: normas do BCB viram índices e catálogo."
+        "note": "Image build turns BCB regulations into indexes and a catalog."
       },
       {
         "id": "consulta",
-        "label": "Consulta (runtime)",
+        "label": "Query (runtime)",
         "focus": [
           "pergunta",
           "sanear",
@@ -30,42 +30,42 @@
           "groq",
           "verificar"
         ],
-        "note": "Pergunta mascarada, trechos recuperados, resposta conferida."
+        "note": "The workflow masks the question, retrieves excerpts, and verifies the answer."
       },
       {
         "id": "pii",
-        "label": "PII e trace",
+        "label": "PII and tracing",
         "focus": [
           "pergunta",
           "sanear",
           "langfuse"
         ],
-        "note": "O trace recebe só o texto saneado e contagens, nunca trecho de norma."
+        "note": "The trace receives sanitized text and counts. Regulatory excerpts stay outside the trace."
       }
     ]
   },
   "stages": [
     {
-      "label": "Fontes"
+      "label": "Sources"
     },
     {
-      "label": "Tratamento"
+      "label": "Processing"
     },
     {
-      "label": "Índices"
+      "label": "Indexes"
     },
     {
-      "label": "Recuperação"
+      "label": "Retrieval"
     },
     {
-      "label": "Consumo"
+      "label": "Output"
     }
   ],
   "nodes": [
     {
       "id": "bcb",
       "type": "external",
-      "label": "Normas BCB",
+      "label": "BCB regulations",
       "sublabel": "exibenormativo",
       "stage": 0,
       "row": 0,
@@ -74,17 +74,17 @@
     {
       "id": "pergunta",
       "type": "external",
-      "label": "Pergunta",
+      "label": "Question",
       "sublabel": "via n8n",
       "stage": 0,
       "row": 2,
-      "tag": "pode ter CPF"
+      "tag": "may contain CPF"
     },
     {
       "id": "coleta",
       "type": "backend",
-      "label": "Coleta + chunking",
-      "sublabel": "artigo pai / filho",
+      "label": "Fetch and chunk",
+      "sublabel": "parent article / child chunk",
       "stage": 1,
       "row": 0,
       "tag": "build",
@@ -93,8 +93,8 @@
     {
       "id": "sanear",
       "type": "security",
-      "label": "Sanear",
-      "sublabel": "guardrail de entrada",
+      "label": "Sanitize",
+      "sublabel": "input guardrail",
       "stage": 1,
       "row": 2,
       "tag": "PII"
@@ -103,7 +103,7 @@
       "id": "indices",
       "type": "database",
       "label": "Chroma + BM25",
-      "sublabel": "denso e esparso",
+      "sublabel": "dense and sparse",
       "stage": 2,
       "row": 0,
       "tag": "fastembed",
@@ -112,11 +112,11 @@
     {
       "id": "catalogo",
       "type": "database",
-      "label": "Catálogo SQL",
-      "sublabel": "normas + artigos",
+      "label": "SQL catalog",
+      "sublabel": "regulations and articles",
       "stage": 2,
       "row": 1,
-      "tag": "vigência"
+      "tag": "effective status"
     },
     {
       "id": "recuperador",
@@ -131,24 +131,24 @@
       "id": "groq",
       "type": "cloud",
       "label": "Groq",
-      "sublabel": "redige com citação",
+      "sublabel": "drafts with citations",
       "stage": 4,
       "row": 0
     },
     {
       "id": "verificar",
       "type": "security",
-      "label": "Verificar",
-      "sublabel": "validador de citação",
+      "label": "Verify",
+      "sublabel": "citation validator",
       "stage": 4,
       "row": 2,
-      "tag": "código"
+      "tag": "code"
     },
     {
       "id": "langfuse",
       "type": "cloud",
       "label": "Langfuse",
-      "sublabel": "trace opcional",
+      "sublabel": "optional tracing",
       "stage": 4,
       "row": 3
     }
@@ -158,22 +158,22 @@
       "id": "f-bcb-coleta",
       "from": "bcb",
       "to": "coleta",
-      "label": "texto + revogado",
-      "classification": "público",
+      "label": "text and repeal status",
+      "classification": "public",
       "variant": "emphasis"
     },
     {
       "id": "f-coleta-indices",
       "from": "coleta",
       "to": "indices",
-      "label": "chunks filhos",
+      "label": "child chunks",
       "variant": "emphasis"
     },
     {
       "id": "f-coleta-catalogo",
       "from": "coleta",
       "to": "catalogo",
-      "label": "artigos pai",
+      "label": "parent articles",
       "fromSide": "bottom",
       "toSide": "left",
       "via": [
@@ -187,7 +187,7 @@
       "id": "f-pergunta-sanear",
       "from": "pergunta",
       "to": "sanear",
-      "label": "texto bruto",
+      "label": "raw text",
       "classification": "PII",
       "variant": "security"
     },
@@ -195,7 +195,7 @@
       "id": "f-sanear-recuperador",
       "from": "sanear",
       "to": "recuperador",
-      "label": "pergunta mascarada",
+      "label": "masked question",
       "variant": "emphasis",
       "fromSide": "right",
       "toSide": "bottom",
@@ -224,27 +224,27 @@
       "id": "f-catalogo-recuperador",
       "from": "catalogo",
       "to": "recuperador",
-      "label": "artigo inteiro"
+      "label": "full article"
     },
     {
       "id": "f-recuperador-groq",
       "from": "recuperador",
       "to": "groq",
-      "label": "trechos",
+      "label": "excerpts",
       "variant": "emphasis"
     },
     {
       "id": "f-recuperador-verificar",
       "from": "recuperador",
       "to": "verificar",
-      "label": "ids citáveis",
+      "label": "citable IDs",
       "variant": "security"
     },
     {
       "id": "f-groq-verificar",
       "from": "groq",
       "to": "verificar",
-      "label": "resposta",
+      "label": "response",
       "labelAt": [
         960,
         271
@@ -254,8 +254,8 @@
       "id": "f-sanear-langfuse",
       "from": "sanear",
       "to": "langfuse",
-      "label": "resumo sem norma",
-      "classification": "sem PII",
+      "label": "trace summary",
+      "classification": "PII masked",
       "variant": "dashed",
       "fromSide": "bottom",
       "toSide": "left",
@@ -270,18 +270,18 @@
   "cards": [
     {
       "dot": "emerald",
-      "title": "Vetoriza o parágrafo, entrega o artigo",
+      "title": "Search paragraphs, return articles",
       "items": [
-        "Busca no chunk filho, citação no artigo pai",
-        "Artigo longo é cortado e o corte é anunciado"
+        "Retrieval searches child chunks. Citations reference parent articles.",
+        "The response flags truncation of a long article."
       ]
     },
     {
       "dot": "rose",
-      "title": "Fronteira de PII",
+      "title": "PII boundary",
       "items": [
-        "CPF mascarado antes de LLM, índice ou trace",
-        "Trace carrega contagens e IDs, não texto de norma"
+        "CPF is masked before reaching the LLM, index, or trace.",
+        "The trace contains counts and IDs. Regulation text stays outside the trace."
       ]
     }
   ]

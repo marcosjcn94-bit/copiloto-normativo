@@ -1,1 +1,1 @@
-"""Grafo do agente: estado tipado, nós, guardrails e HITL (Fase 5)."""
+"""Agent graph with typed state, nodes, guardrails, and human approval (Phase 5)."""
