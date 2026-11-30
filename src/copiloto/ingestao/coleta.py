@@ -1,11 +1,8 @@
-"""Coleta dos normativos declarados em `config/corpus.toml`.
+"""Collect the regulations listed in `config/corpus.toml`.
 
-Idempotente por desenho: o que já está em disco não é rebaixado. Rodar de novo
-não rebaixa nada — sem isso, uma coleta interrompida no meio deixaria o corpus
-pela metade e a segunda execução gastaria a fonte de novo.
-
-A rede entra por um cliente injetado (`Callable[[str, dict], dict]`), o que
-mantém o módulo testável sem bater no BCB.
+Existing files are reused so an interrupted collection can resume without
+downloading them again. An injected callable owns network access, allowing
+tests to run without contacting BCB.
 """
 
 from __future__ import annotations
@@ -29,7 +26,7 @@ STATUS_VALIDOS = frozenset({"vigente", "revogada"})
 
 @dataclass(frozen=True, slots=True)
 class NormaDoCorpus:
-    """Uma linha de `[[norma]]` do `corpus.toml`, já validada."""
+    """Validated `[[norma]]` entry from `corpus.toml`."""
 
     tipo: str
     numero: str
@@ -62,7 +59,7 @@ class Corpus:
 
 @dataclass
 class RelatorioDeColeta:
-    """O que a execução fez — é isto que prova a idempotência."""
+    """Record the work performed so reruns can demonstrate idempotence."""
 
     baixadas: list[str] = field(default_factory=list)
     reaproveitadas: list[str] = field(default_factory=list)
@@ -75,7 +72,7 @@ class RelatorioDeColeta:
 
 
 def carregar_corpus(caminho: Path) -> Corpus:
-    """Lê e valida o `corpus.toml`. Erro aqui é erro de curadoria, não de rede."""
+    """Validate the curated corpus independently of network access."""
     dados = tomllib.loads(caminho.read_text(encoding="utf-8"))
     fonte = dados["fonte"]
     normas: list[NormaDoCorpus] = []
@@ -102,10 +99,9 @@ def caminho_do_bruto(destino: Path, norma: NormaDoCorpus) -> Path:
 
 
 def _escolher_versao(conteudo: list[dict[str, Any]], norma: NormaDoCorpus) -> dict[str, Any]:
-    """A fonte pode devolver mais de um registro para o mesmo número.
+    """Resolve multiple records with the same number using the configured year.
 
-    Desempata pelo ano declarado no corpus — número de norma se repete entre
-    tipos e épocas, e pegar o primeiro seria sorte, não critério.
+    Regulation numbers can recur across categories and time periods.
     """
     for registro in conteudo:
         if str(registro.get("Data", ""))[:4] == str(norma.ano):
@@ -123,10 +119,10 @@ def coletar(
     disjuntor: Disjuntor | None = None,
     dormir: Callable[[float], None] | None = None,
 ) -> RelatorioDeColeta:
-    """Baixa o que falta e devolve o relatório do que fez.
+    """Retrieve missing documents and return a collection report.
 
-    `forcar=True` rebaixa tudo — é a saída para quando a fonte publica nova
-    versão de uma norma já coletada.
+    Use `forcar=True` to refresh existing files when the source publishes
+    a new version.
     """
     destino.mkdir(parents=True, exist_ok=True)
     protecao = disjuntor or Disjuntor()
@@ -151,7 +147,7 @@ def coletar(
             relatorio.falhas[norma.id_norma] = f"disjuntor aberto: {erro}"
             logger.error("coleta interrompida", extra={"norma": norma.id_norma})
             continue
-        except Exception as erro:  # noqa: BLE001 - a falha de uma norma não derruba o corpus
+        except Exception as erro:  # noqa: BLE001 - a single regulation failure leaves the remaining corpus available
             relatorio.falhas[norma.id_norma] = f"{type(erro).__name__}: {erro}"
             continue
 
@@ -181,7 +177,7 @@ def coletar(
 
 
 def buscar_no_bcb(timeout: float = 60.0) -> Callable[[str, dict[str, str]], list[dict[str, Any]]]:
-    """Cliente real da Busca de Normas. Isolado para que o resto seja testável."""
+    """Production Busca de Normas client, isolated for testability."""
     import httpx
 
     def buscar(endpoint: str, parametros: dict[str, str]) -> list[dict[str, Any]]:

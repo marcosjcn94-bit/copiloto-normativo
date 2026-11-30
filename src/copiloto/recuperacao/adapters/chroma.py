@@ -1,7 +1,6 @@
-"""Adapter do Chroma local — o vetorial do desenvolvimento e do deploy gratuito.
+"""Persistent Chroma adapter for local and free deployments.
 
-Único módulo do projeto autorizado a importar `chromadb`, e o import é feito
-dentro da função para que abrir este arquivo não custe carregar a biblioteca.
+Chroma imports lazily from this module so loading the adapter stays lightweight.
 """
 
 from __future__ import annotations
@@ -17,14 +16,14 @@ logger = logging.getLogger(__name__)
 
 
 class AdaptadorChroma:
-    """Implementa `AdaptadorVetorial` sobre uma coleção Chroma persistente."""
+    """Implement `AdaptadorVetorial` on a persistent Chroma collection."""
 
     def __init__(self, colecao: Any) -> None:
         self._colecao = colecao
 
     @classmethod
     def abrir(cls, caminho: Path, *, colecao: str) -> AdaptadorChroma:
-        """Abre a coleção criada pela indexação da Fase 2."""
+        """Open the collection prepared during Phase 2 indexing."""
         import chromadb
 
         cliente = chromadb.PersistentClient(path=str(caminho))
@@ -46,9 +45,9 @@ class AdaptadorChroma:
             include=["documents", "metadatas", "distances"],
         )
         return [
-            # A coleção foi criada com `hnsw:space = cosine`, então a distância
-            # vive em [0, 2] e `1 - d` devolve a similaridade. A conversão é
-            # cosmética: a fusão usa posto, não valor.
+            # With `hnsw:space = cosine`, Chroma distances range from 0 to 2.
+            # `1 - d` converts distance to similarity.
+            # Fusion uses the resulting rank.
             Ocorrencia(id=id_, texto=doc or "", metadata=meta or {}, score=1.0 - float(dist))
             for id_, doc, meta, dist in zip(
                 _primeira(bruto, "ids"),
@@ -76,6 +75,6 @@ class AdaptadorChroma:
 
 
 def _primeira(bruto: Mapping[str, Any], chave: str) -> list[Any]:
-    """`query` do Chroma devolve uma lista por vetor consultado; consultamos um."""
+    """Chroma returns one result list per query vector. This call sends one vector."""
     valores = bruto.get(chave) or []
     return list(valores[0]) if valores else []

@@ -1,49 +1,44 @@
 ---
 name: deploy-azure
-description: Roteiro do deploy do copiloto no Azure Container Apps — preparo único da identidade federada, publicação pelo GitHub Actions, e a conferência de custo. Usar quando o pedido envolver deploy, Container Apps, OIDC, Bicep, custo no Azure ou o endpoint público.
+description: Set up federated identity for Azure Container Apps, publish through GitHub Actions, and verify actual cost. Use for deployment, Container Apps, OIDC, Bicep, Azure cost, or the public endpoint.
 ---
 
-# Deploy no Azure
+# Deploy to Azure
 
-O deploy em si é `.github/workflows/deploy.yml` e `infra/main.bicep`. Esta skill é o que
-**não** cabe em código: o preparo de uma vez só, e a conferência que fecha a Fase 8.
+The deployment uses `.github/workflows/deploy.yml` and `infra/main.bicep`. This skill covers one-time operator setup and the phase 8 cost check. Identity creation and role assignment require operator approval.
 
-O CI não substitui nada aqui. `az ad app create` cria identidade; `az role assignment create`
-concede permissão. Nenhum dos dois é coisa que um workflow deva poder fazer sozinho.
+## Recorded decisions
 
-## 0. O que já está decidido (não reabrir sem número novo)
-
-| Decisão | Por quê | Onde está escrito |
+| Decision | Reason | Evidence |
 |---|---|---|
-| Registry é o GHCR, não o ACR | ACR não tem free tier; Basic é pago por dia | `infra/main.bicep`, cabeçalho |
-| Estado é SQLite em Azure Files, não PostgreSQL | Free tier do Postgres dura 12 meses e não é verificável por região | idem, e o README |
-| `maxReplicas: 1` | SQLite sobre SMB não tem lock confiável entre máquinas | `main.bicep`, bloco `scale` |
-| `minReplicas: 0` | É o que faz o custo ser zero (§10.3) | idem |
-| Log Analytics desligado | Ingestão de log é cobrada por GB | parâmetro `comLogAnalytics` |
-| Tag da imagem é o SHA | Tag móvel tira do Container Apps a noção de revisão nova | `deploy.yml` |
+| GHCR registry | ACR Basic was billed daily and lacked a free tier | `infra/main.bicep` |
+| SQLite on Azure Files | PostgreSQL free eligibility varied by region and expired after 12 months in the original plan | `main.bicep` |
+| `maxReplicas: 1` | SMB layout does not support reliable cross-machine SQLite locks | Bicep scale block |
+| `minReplicas: 0` | Scales to zero for the cost target | Bicep scale block |
+| Log Analytics disabled | Ingestion is billed by volume | `comLogAnalytics` |
+| Use image SHA | Each change can create a new revision | `deploy.yml` |
 
-## 1. Preparo único
+## 1. One-time setup
 
-Rodar na máquina, com `az login` feito. Substituir `<dono>/<repo>`.
+After `az login`, replace `<owner>/<repo>`. Confirm the target account and permission scope before assigning access.
 
 ```bash
 ASSINATURA=$(az account show --query id -o tsv)
 INQUILINO=$(az account show --query tenantId -o tsv)
-REPO="<dono>/<repo>"
+REPO="<owner>/<repo>"
 
-# Identidade que o GitHub vai assumir. Sem senha: é isso que o OIDC compra (§10.5).
+# GitHub assumes this identity through OIDC (briefing section 10.5).
 APP=$(az ad app create --display-name copiloto-normativo-deploy --query appId -o tsv)
 az ad sp create --id "$APP"
 
-# Contributor na assinatura porque o workflow cria o grupo de recursos. Para
-# reduzir o escopo: criar o grupo à mão, dar Contributor só nele e apagar o passo
-# "Garantir o grupo de recursos" do deploy.yml.
+# Subscription Contributor is needed only while the workflow creates the resource group.
+# For narrower access, create the group manually, grant Contributor there, and remove
+# the resource-group creation step from deploy.yml.
 az role assignment create \
   --assignee "$APP" --role Contributor --scope "/subscriptions/$ASSINATURA"
 
-# UMA credencial, com `subject` de Environment. É por isso que o job `implantar`
-# declara `environment: azure`: sem isso o subject seria a ref, e uma tag nova
-# exigiria uma credencial nova.
+# Use one credential tied to the Environment subject. The `implantar` job declares
+# environment: azure so every release ref can use the same credential.
 az ad app federated-credential create --id "$APP" --parameters "{
   \"name\": \"github-azure\",
   \"issuer\": \"https://token.actions.githubusercontent.com\",
@@ -59,75 +54,57 @@ echo "AZURE_TENANT_ID=$INQUILINO"
 echo "AZURE_SUBSCRIPTION_ID=$ASSINATURA"
 ```
 
-No GitHub, em **Settings → Environments**, criar o environment `azure`. Depois, em
-**Settings → Secrets and variables → Actions**:
+Under **Settings → Environments**, create `azure`. Under **Settings → Secrets and variables → Actions**, configure:
 
-| Tipo | Nome | Valor |
+| Type | Name | Value |
 |---|---|---|
-| Variable | `AZURE_CLIENT_ID` | o `$APP` impresso acima |
-| Variable | `AZURE_TENANT_ID` | o `$INQUILINO` |
-| Variable | `AZURE_SUBSCRIPTION_ID` | a `$ASSINATURA` |
+| Variable | `AZURE_CLIENT_ID` | `$APP` |
+| Variable | `AZURE_TENANT_ID` | `$INQUILINO` |
+| Variable | `AZURE_SUBSCRIPTION_ID` | `$ASSINATURA` |
 | Variable | `AZURE_RESOURCE_GROUP` | `copiloto-normativo` |
 | Variable | `AZURE_LOCATION` | `brazilsouth` |
-| Secret | `GROQ_API_KEY` | a chave da Groq |
-| Secret | `LANGFUSE_PUBLIC_KEY` | opcional — vazio desliga o trace |
-| Secret | `LANGFUSE_SECRET_KEY` | opcional |
+| Secret | `GROQ_API_KEY` | Groq credential |
+| Secret | `LANGFUSE_PUBLIC_KEY` | Optional, blank disables tracing |
+| Secret | `LANGFUSE_SECRET_KEY` | Optional |
 
-## 2. Publicar
+## 2. Publish
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0
 ```
 
-Ou **Actions → Deploy → Run workflow**. O workflow roda lint e a suíte hermética antes de
-construir, publica a imagem no GHCR, aplica o Bicep e só fica verde depois de bater em
-`/saude` e receber 200.
+Alternatively use **Actions → Deploy → Run workflow**. The workflow runs lint and hermetic tests, builds and publishes the GHCR image, applies Bicep, and checks that `/saude` returns 200.
 
-**Na primeira vez, o pacote do GHCR nasce privado.** Em `github.com/<dono>?tab=packages` →
-`copiloto-normativo` → *Package settings* → *Change visibility* → **Public**. Sem isso o
-Container Apps não puxa a imagem e a revisão fica em `ProvisioningFailed`. Alternativa, se o
-pacote tiver de continuar privado: passar `registroUsuario` e `registroSenha` ao Bicep — os
-dois parâmetros já existem.
+The GHCR package starts private. To publish it, go to `github.com/<owner>?tab=packages` → `copiloto-normativo` → **Package settings → Change visibility → Public**. If it must remain private, pass `registroUsuario` and `registroSenha` to Bicep. An unauthorized image pull produces `ProvisioningFailed`.
 
-## 3. Conferir o custo (é o que fecha a fase)
+## 3. Verify cost
 
-O critério de pronto é **R$ 0 confirmado no portal**, não estimado.
+Phase 8 requires a measured value from Azure Cost Analysis. Open **Cost Management → Cost analysis** for the resource group. Wait 8–24 hours for billing data before interpreting a displayed R$0. Group by **Service name**. The original expectation was zero Container Apps cost within its allowance, with possible storage centavos for `/mnt/estado`. Save portal evidence before claiming a cost.
 
-1. Portal → **Cost Management → Cost analysis**, escopo no grupo de recursos.
-2. Esperar de 8 a 24 h: o Cost Analysis não é tempo real, e olhar logo depois do deploy
-   mostra R$ 0 por atraso de telemetria, o que não prova nada.
-3. Agrupar por *Service name*. O esperado é Container Apps em zero (franquia) e Storage em
-   centavos — o share do `/mnt/estado`.
-4. Print no README.
-
-Alerta de orçamento: o Bicep cria, se `emailsDoAlerta` for passado.
+The Bicep template creates a budget alert when supplied with `emailsDoAlerta`:
 
 ```bash
 az deployment group create -g copiloto-normativo -f infra/main.bicep \
-  -p imagem=<a mesma do último deploy> -p groqApiKey=<chave> \
-  -p emailsDoAlerta='["voce@exemplo.com"]' -p tetoDoAlerta=5
+  -p imagem=<image-from-last-deploy> -p groqApiKey=<key> \
+  -p emailsDoAlerta='["you@example.com"]' -p tetoDoAlerta=5
 ```
 
-## 4. Quando algo falha
+## 4. Troubleshooting
 
-| Sintoma | Causa quase sempre |
+| Symptom | Likely cause |
 |---|---|
-| Revisão em `ProvisioningFailed`, sem log | Pacote do GHCR privado — ver §2 |
-| Réplica reinicia em laço | Startup probe curto demais para carregar dois ONNX; ver `probes` no Bicep |
-| `/saude` 200 mas resposta diz índice ausente | Build da imagem passou com a coleta do BCB incompleta — reconstruir |
-| `database is locked` no checkpoint | Alguém subiu `maxReplicas` acima de 1 |
-| Custo saiu de zero | Log Analytics ligado, ou `minReplicas` acima de 0 |
+| `ProvisioningFailed` before logs | Private GHCR package or missing pull authorization |
+| Replica restarts | Startup probe may be too short for the ONNX initialization |
+| `/saude` says an index is absent | BCB corpus collection may have been incomplete during image build |
+| SQLite `database is locked` | Check whether `maxReplicas` exceeds 1 |
+| Cost rises | Verify Log Analytics and `minReplicas` |
 
-Ver o log sem Log Analytics:
+View container logs even with Log Analytics disabled:
 
 ```bash
 az containerapp logs show -g copiloto-normativo -n copilotonormativo --follow
 ```
 
-## 5. Regras
+## 5. Operational rules
 
-* Segredo nunca entra no Bicep versionado. Entra como `@secure()` e vira secret do Container
-  App (§10.4).
-* Nenhuma tag móvel. A imagem é sempre `:<sha>`.
-* Recurso novo no Bicep exige recalcular o custo antes de aplicar, não depois.
-* Não subir `maxReplicas` sem antes trocar o checkpointer.
+Use `@secure()` and Container Apps secrets for sensitive inputs. Use the immutable `:<sha>` image tag. Recalculate the cost before adding infrastructure. Change the checkpointer before raising `maxReplicas`.

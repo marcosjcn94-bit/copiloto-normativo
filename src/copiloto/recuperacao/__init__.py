@@ -1,4 +1,4 @@
-"""Recuperação híbrida: denso + esparso -> RRF -> rerank -> artigo citável."""
+"""Retrieve citable articles with dense and sparse search, rank fusion, and reranking."""
 
 from copiloto.recuperacao.retriever import (
     MODOS,

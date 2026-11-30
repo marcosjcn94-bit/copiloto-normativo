@@ -1,16 +1,5 @@
-"""O coração técnico da Fase 9: a ficha declara, o código é (§16.3 do briefing).
-
-Quatro verificações, cada uma comparando um campo de `governanca.yaml` contra
-a fonte real de que ele fala. `parametros.toml` **é**; a ficha **declara**.
-Onde os dois discordam, quem está errado é a ficha — e é por isso que toda
-função aqui devolve `Divergencia`, nunca corrige nada: corrigir a ficha
-automaticamente esconderia exatamente o desvio que esta camada existe para
-expor.
-
-`GET /governanca/coerencia` responde 200 com lista vazia ou 409 com as
-divergências; `tests/test_coerencia.py` reprova o CI em qualquer uma. É a
-prova viva do §16: mudar `max_passos` em `parametros.toml` sem atualizar a
-ficha tem que deixar isto vermelho.
+"""Check the governance record against four sources of implementation evidence. Return each
+difference so users can correct the record.
 """
 
 from __future__ import annotations
@@ -27,16 +16,16 @@ from copiloto.governanca.inventario import frota_real
 RAIZ_PADRAO = Path(__file__).resolve().parents[3]
 TOML_PADRAO = RAIZ_PADRAO / "config" / "parametros.toml"
 
-# Tempo de sobra para um teste de guardrail (regex pura, sem rede) mais o
-# custo de subir outro processo Python. Um controle preso além disso é
-# sintoma melhor relatado como divergência do que como travamento do
-# endpoint de coerência.
+# Allow time for interpreter startup and an offline control test.
+# The tests themselves use only local patterns.
+# Report a timeout as a discrepancy to avoid hanging
+# the governance endpoint.
 TIMEOUT_TESTE = 30.0
 
 
 @dataclass(frozen=True, slots=True)
 class Divergencia:
-    """Um campo em que a ficha e o código discordam."""
+    """A field whose declaration differs from its implementation."""
 
     verificacao: str
     campo: str
@@ -59,7 +48,7 @@ def _toml(caminho: Path) -> dict:
 def verificar_limites_operacionais(
     ficha: FichaDoSistema, toml_caminho: Path = TOML_PADRAO
 ) -> list[Divergencia]:
-    """`limites_operacionais` contra `[grafo]` e `[llm]` de `parametros.toml`."""
+    """Compare operational limits with the graph and model configuration."""
     dados = _toml(toml_caminho)
     reais = {
         "max_passos": dados["grafo"]["max_passos"],
@@ -79,7 +68,7 @@ def verificar_limites_operacionais(
 def verificar_thresholds_de_eval(
     ficha: FichaDoSistema, toml_caminho: Path = TOML_PADRAO
 ) -> list[Divergencia]:
-    """`metricas` contra `[evals]` de `parametros.toml`."""
+    """Compare metric thresholds with the evaluation configuration."""
     reais = _toml(toml_caminho)["evals"]
     declarados = ficha.metricas.model_dump(exclude={"onde_medido"})
     return [
@@ -92,13 +81,8 @@ def verificar_thresholds_de_eval(
 def verificar_modelos_inventariados(
     ficha: FichaDoSistema, raiz: Path = RAIZ_PADRAO
 ) -> list[Divergencia]:
-    """`modelos[]` contra a frota que `inventario.py` varre no código.
-
-    Nos dois sentidos: todo modelo `implementado: true` na ficha tem de
-    aparecer na varredura, e todo sistema que a varredura encontra tem de
-    estar declarado — um provedor novo em `llm/` sem entrada na ficha é
-    exatamente o tipo de deriva silenciosa que esta verificação existe para
-    pegar.
+    """Check implemented providers in both directions. Every declared implementation must be
+    found and every discovered provider must appear in the record.
     """
     declarados = {m.id_sistema for m in ficha.modelos if m.implementado}
     reais = {s.id_sistema for s in frota_real(raiz)}
@@ -123,7 +107,7 @@ def verificar_modelos_inventariados(
 
 
 def _teste_passa(nodeid: str, raiz: Path) -> tuple[bool, str]:
-    """Roda um teste isolado e diz se passou. `False` com motivo quando não."""
+    """Run one isolated test and return its outcome and any reason for failure."""
     caminho = nodeid.split("::", 1)[0]
     if not (raiz / caminho).exists():
         return False, "arquivo de teste não encontrado"
@@ -145,7 +129,7 @@ def _teste_passa(nodeid: str, raiz: Path) -> tuple[bool, str]:
 def verificar_controles_com_prova(
     ficha: FichaDoSistema, raiz: Path = RAIZ_PADRAO
 ) -> list[Divergencia]:
-    """`controles[].teste` existe e passa. Controle sem prova é afirmação."""
+    """Verify that each referenced control test exists and passes."""
     divergencias: list[Divergencia] = []
     for controle in ficha.controles:
         passou, motivo = _teste_passa(controle.teste, raiz)
@@ -162,7 +146,7 @@ def verificar(
     raiz: Path = RAIZ_PADRAO,
     toml_caminho: Path = TOML_PADRAO,
 ) -> tuple[Divergencia, ...]:
-    """Todas as quatro verificações do §16.3. Lista vazia é o único veredito verde."""
+    """Run the four checks. An empty discrepancy list indicates agreement."""
     f = ficha or carregar_ficha()
     divergencias: list[Divergencia] = [
         *verificar_limites_operacionais(f, toml_caminho),

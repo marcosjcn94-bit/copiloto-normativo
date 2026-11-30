@@ -1,12 +1,11 @@
-"""Bruto coletado -> catálogo SQL, índice denso (Chroma) e índice esparso (BM25).
+"""Build SQL, dense Chroma, and sparse BM25 indexes from the collected source.
 
-Divisão de trabalho que o projeto inteiro assume: **metadado é SQL, trecho é
-índice**. "Quais normas sobre nuvem estão vigentes?" é `SELECT`, não busca
-vetorial — a resposta precisa ser completa e exata, e similaridade não garante
-nenhuma das duas coisas (§7 do briefing).
+Use SQL for metadata and the retrieval indexes for passages. A question such
+as "Quais normas sobre nuvem estão vigentes?" needs the complete, exact
+results of a SQL query (§7 of the briefing).
 
-Reexecutar não rebaixa nada: o catálogo faz `upsert` por `id_norma` e os chunks
-têm id determinístico, então reindexar substitui em vez de duplicar.
+Reindexing reuses collected inputs. The catalog upserts by `id_norma`, and
+deterministic chunk IDs make the write replace existing records.
 """
 
 from __future__ import annotations
@@ -28,9 +27,9 @@ from copiloto.ingestao.extracao import acentuacao_intacta, extrair_blocos
 
 logger = logging.getLogger(__name__)
 
-# O nome da coleção e o modelo de embedding vivem em `config/parametros.toml`
-# desde a Fase 3: quem indexa e quem busca têm de concordar, e duas constantes
-# em dois módulos concordam até alguém mudar uma delas.
+# Indexing and retrieval share the collection and embedding model configured
+# in `config/parametros.toml`. Keeping both settings there prevents duplicate
+# module-level values from drifting apart.
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS normas (
@@ -67,7 +66,7 @@ CREATE INDEX IF NOT EXISTS idx_artigos_norma ON artigos (id_norma, numero_artigo
 
 
 class Embedder(Protocol):
-    """O mínimo que a indexação precisa de um modelo de embeddings."""
+    """Minimum interface required of an embedding model during indexing."""
 
     def embed(self, textos: Iterable[str]) -> Iterable[Any]: ...
 
@@ -82,7 +81,7 @@ class RelatorioDeIndexacao:
 
 
 def abrir_catalogo(caminho: Path) -> sqlite3.Connection:
-    """Abre (e cria, se preciso) o catálogo SQL."""
+    """Open the SQL catalog, creating it if required."""
     caminho.parent.mkdir(parents=True, exist_ok=True)
     conexao = sqlite3.connect(caminho)
     conexao.row_factory = sqlite3.Row
@@ -99,7 +98,7 @@ def registrar_norma(
     ementa: str = "",
     artigos: int = 0,
 ) -> None:
-    """`upsert` por `id_norma` — reexecutar atualiza, nunca duplica."""
+    """Upsert by `id_norma` so reruns update existing records."""
     conexao.execute(
         """
         INSERT INTO normas (id_norma, tipo, numero, ano, data, tema, status_vigencia,
@@ -139,10 +138,10 @@ def registrar_norma(
 
 
 def tokenizar(texto: str) -> list[str]:
-    """Tokenização do BM25: minúsculas, sem acento, com os números intactos.
+    """Lowercase BM25 tokens, remove accents, and keep numbers intact.
 
-    O número da norma é o termo que mais importa aqui — `4.658` precisa
-    sobreviver à tokenização, senão o índice esparso perde a razão de existir.
+    Regulation numbers such as `4.658` need to survive tokenization for lexical
+    matching.
     """
     sem_acento = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
     limpo = sem_acento.lower().replace(".", "").replace("º", "")
@@ -160,11 +159,11 @@ def indexar(
     modelo_embedding: str | None = None,
     caminho_assinatura: Path | None = None,
 ) -> RelatorioDeIndexacao:
-    """Percorre o bruto coletado e alimenta catálogo, denso e esparso.
+    """Build catalog, dense, and sparse data from the collected documents.
 
-    `colecao` e `embedder` são opcionais para que o catálogo e o BM25 possam ser
-    testados sem carregar modelo ONNX — um único modelo por vez é regra de
-    máquina (§3.1 do briefing).
+    Optional collection and embedder arguments let SQL and BM25 tests run
+    without loading an ONNX model. The machine budget in the briefing (§3.1)
+    allows one model at a time.
     """
     relatorio = RelatorioDeIndexacao()
     todos_filhos: list[ChunkFilho] = []
@@ -179,8 +178,8 @@ def indexar(
         if not acentuacao_intacta(texto):
             relatorio.acentuacao_quebrada.append(norma.id_norma)
 
-        # A vigencia vale a da fonte, nao a declarada no corpus.toml: o TOML e
-        # curadoria de um dia, o campo `Revogado` e o estado de agora.
+        # Use status from the upstream record. The corpus TOML reflects an earlier
+        # curation decision, while `Revogado` carries the status from the source.
         status = "revogada" if registro.get("Revogado") else "vigente"
         identificacao = Norma(
             tipo=norma.tipo, numero=norma.numero, ano=norma.ano, revogada=status == "revogada"
@@ -208,8 +207,8 @@ def indexar(
         _gravar_bm25(todos_filhos, caminho_bm25)
     if colecao is not None and embedder is not None:
         _indexar_denso(todos_filhos, colecao=colecao, embedder=embedder)
-        # Só depois de gravar vetor: a assinatura afirma quem produziu o índice
-        # denso, e sem indexação densa não há espaço vetorial a assinar.
+        # Write the signature after persisting vectors so it identifies the producer
+        # of an actual dense index.
         if caminho_assinatura is not None and modelo_embedding is not None:
             gravar_assinatura(caminho_assinatura, modelo=modelo_embedding)
 
@@ -226,7 +225,7 @@ def indexar(
 
 
 def _registrar_artigos(conexao: sqlite3.Connection, pais: Sequence[ChunkPai]) -> None:
-    """Grava o artigo inteiro. `INSERT OR REPLACE` porque o id e deterministico."""
+    """Store the full article with INSERT OR REPLACE and its deterministic ID."""
     conexao.executemany(
         """
         INSERT OR REPLACE INTO artigos (id, id_norma, numero_artigo, artigo, capitulo, secao, texto)
@@ -240,14 +239,10 @@ def _registrar_artigos(conexao: sqlite3.Connection, pais: Sequence[ChunkPai]) ->
 
 
 def _gravar_bm25(filhos: Sequence[ChunkFilho], caminho: Path) -> None:
-    """Grava o índice esparso.
+    """Write tokenized documents and IDs to JSON.
 
-    `rank_bm25` não persiste sozinho: o que vai para o disco é o corpus
-    tokenizado e os ids, e o índice é reconstruído no carregamento. Guardar o
-    objeto pronto amarraria o arquivo à versão da biblioteca.
-
-    JSON e não `pickle`: o conteúdo é lista de string e desserializar `pickle`
-    executa código. Um índice é arquivo — arquivo não deve poder rodar nada.
+    The reader reconstructs the BM25 index from this portable representation.
+    Using the JSON corpus also avoids the code execution behavior of pickle.
     """
     caminho.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -258,7 +253,7 @@ def _gravar_bm25(filhos: Sequence[ChunkFilho], caminho: Path) -> None:
 
 
 def _indexar_denso(filhos: Sequence[ChunkFilho], *, colecao: Any, embedder: Embedder) -> None:
-    """`upsert` no Chroma: id determinístico, então reindexar substitui."""
+    """Upsert into Chroma by deterministic ID so reindexing replaces the record."""
     if not filhos:
         return
     vetores = [vetor.tolist() for vetor in embedder.embed(f.texto_indexavel for f in filhos)]
@@ -271,7 +266,7 @@ def _indexar_denso(filhos: Sequence[ChunkFilho], *, colecao: Any, embedder: Embe
 
 
 def metadata_do_chunk(filho: ChunkFilho) -> dict[str, Any]:
-    """Metadata que acompanha o trecho até a citação final."""
+    """Metadata carried from retrieval to the final citation."""
     return {
         "id_pai": filho.id_pai,
         "id_norma": filho.id_norma,
@@ -288,16 +283,15 @@ def metadata_do_chunk(filho: ChunkFilho) -> dict[str, Any]:
 def executar_pipeline(
     raiz: Path, *, forcar: bool = False, com_denso: bool = True
 ) -> RelatorioDeIndexacao:
-    """Coleta o corpus declarado e reconstrói catálogo, BM25 e índice denso.
+    """Collect the declared corpus and rebuild the catalog and both indexes.
 
-    Ponto de entrada do `python -m copiloto.ingestao.indexacao`. É idempotente
-    ponta a ponta: rodar duas vezes seguidas não baixa de novo e não duplica
-    linha nenhuma.
+    This entry point is invoked with `python -m copiloto.ingestao.indexacao`.
+    Repeated runs reuse downloaded inputs and replace indexed records by ID.
     """
     from copiloto.ingestao.coleta import buscar_no_bcb, carregar_corpus, coletar
 
-    # Import tardio: `recuperacao.esparso` usa o `tokenizar` deste módulo, então
-    # importar a recuperação aqui em cima fecharia um ciclo.
+    # Import here to avoid a cycle. `recuperacao.esparso` imports `tokenizar`
+    # from this module.
     from copiloto.recuperacao.retriever import carregar_parametros
 
     parametros = carregar_parametros(raiz / "config" / "parametros.toml")

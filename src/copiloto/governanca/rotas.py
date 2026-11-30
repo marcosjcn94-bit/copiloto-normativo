@@ -1,15 +1,6 @@
-"""Os quatro endpoints de `/governanca/*` (§16.4 do briefing).
-
-Router à parte de `api/rotas.py` de propósito: a API do copiloto depende de
-`Copiloto` (grafo, índices, CRM); esta depende só do sistema de arquivos —
-`config/governanca.yaml`, `parametros.toml` e o código de `llm/`. Montar os
-dois no mesmo router acoplaria coisas que hoje não precisam se conhecer.
-
-**Sem estado entre requisições.** Cada chamada lê a ficha e recalcula a
-coerência na hora — não há cache. `/governanca/coerencia` roda dois testes
-via subprocess (`coerencia.py::verificar_controles_com_prova`), então custa
-mais que os outros três; é o preço de "o teste existe e passa" significar o
-teste de verdade, não uma cópia do resultado.
+"""Expose four governance endpoints backed by files rather than the conversational service.
+Each call reads current data. The consistency endpoint runs the referenced control tests
+in subprocesses, so its response takes longer than the inventory and dashboard lookups.
 """
 
 from __future__ import annotations

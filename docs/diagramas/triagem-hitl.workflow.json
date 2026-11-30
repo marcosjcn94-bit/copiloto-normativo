@@ -2,12 +2,12 @@
   "schema_version": 2,
   "diagram_type": "workflow",
   "meta": {
-    "title": "Triagem normativa com aprovação humana",
+    "title": "Regulatory triage with human approval",
     "quality_profile": "showcase",
     "views": [
       {
         "id": "consulta",
-        "label": "Consulta",
+        "label": "Query",
         "focus": [
           "triagem",
           "monta",
@@ -15,11 +15,11 @@
           "gate",
           "resposta"
         ],
-        "note": "Triagem sem escrita: o copiloto responde e o n8n devolve."
+        "note": "The copilot answers the query and n8n returns the response. This path performs no write."
       },
       {
         "id": "aprovacao",
-        "label": "Aprovação e escrita",
+        "label": "Approval and write",
         "focus": [
           "gate",
           "proposta",
@@ -28,7 +28,7 @@
           "confere",
           "recusado"
         ],
-        "note": "A proposta vai ao humano; só o aprovado chega ao CRM."
+        "note": "A human reviews the proposal. Only approved records reach the CRM."
       }
     ],
     "viewBox": [
@@ -43,11 +43,11 @@
     },
     {
       "id": "revisor",
-      "label": "Revisor humano"
+      "label": "Human reviewer"
     },
     {
       "id": "copiloto",
-      "label": "Copiloto"
+      "label": "Copilot"
     },
     {
       "id": "crm",
@@ -57,20 +57,20 @@
   "phases": [
     {
       "id": "entrada",
-      "label": "Entrada",
+      "label": "Intake",
       "fromCol": 0,
       "toCol": 1
     },
     {
       "id": "consulta",
-      "label": "Consulta",
+      "label": "Query",
       "fromCol": 2,
       "toCol": 3,
       "variant": "emphasis"
     },
     {
       "id": "escrita",
-      "label": "Decisão + escrita",
+      "label": "Decision and write",
       "fromCol": 4,
       "toCol": 5,
       "variant": "security"
@@ -92,7 +92,7 @@
       "lane": "n8n",
       "col": 0,
       "type": "external",
-      "label": "Recebe a triagem",
+      "label": "Receives request",
       "sublabel": "webhook",
       "width": 162
     },
@@ -101,7 +101,7 @@
       "lane": "n8n",
       "col": 1,
       "type": "frontend",
-      "label": "Monta a pergunta",
+      "label": "Prepares the question",
       "sublabel": "set",
       "width": 162
     },
@@ -111,7 +111,7 @@
       "col": 2,
       "type": "backend",
       "label": "POST /perguntar",
-      "sublabel": "grafo até interrupt()",
+      "sublabel": "graph runs to interrupt()",
       "width": 162
     },
     {
@@ -119,8 +119,8 @@
       "lane": "n8n",
       "col": 3,
       "type": "security",
-      "label": "Precisa aprovar?",
-      "sublabel": "lê estado",
+      "label": "Approval required?",
+      "sublabel": "reads state",
       "width": 162
     },
     {
@@ -128,8 +128,8 @@
       "lane": "n8n",
       "col": 4,
       "type": "frontend",
-      "label": "Devolve a resposta",
-      "sublabel": "com citações",
+      "label": "Returns the answer",
+      "sublabel": "with citations",
       "width": 162
     },
     {
@@ -137,8 +137,8 @@
       "lane": "revisor",
       "col": 3,
       "type": "external",
-      "label": "Revisa a proposta",
-      "sublabel": "revisor obrigatório",
+      "label": "Reviews proposal",
+      "sublabel": "reviewer required",
       "width": 162
     },
     {
@@ -155,8 +155,8 @@
       "lane": "copiloto",
       "col": 5,
       "type": "security",
-      "label": "Recusado",
-      "sublabel": "nada gravado",
+      "label": "Rejected",
+      "sublabel": "no record written",
       "width": 162
     },
     {
@@ -173,7 +173,7 @@
       "lane": "n8n",
       "col": 5,
       "type": "frontend",
-      "label": "Confere o registro",
+      "label": "Checks the record",
       "sublabel": "GET /registros",
       "width": 162
     }
@@ -194,41 +194,41 @@
       "id": "e-perguntar-gate",
       "from": "perguntar",
       "to": "gate",
-      "label": "estado"
+      "label": "state"
     },
     {
       "id": "e-gate-resposta",
       "from": "gate",
       "to": "resposta",
-      "label": "respondida",
+      "label": "answered",
       "role": "branch"
     },
     {
       "id": "e-gate-proposta",
       "from": "gate",
       "to": "proposta",
-      "label": "aguardando",
+      "label": "waiting",
       "variant": "security"
     },
     {
       "id": "e-proposta-aprovar",
       "from": "proposta",
       "to": "aprovar",
-      "label": "decisão",
+      "label": "decision",
       "variant": "emphasis"
     },
     {
       "id": "e-aprovar-registro",
       "from": "aprovar",
       "to": "registro",
-      "label": "aprovado",
+      "label": "approved",
       "variant": "security"
     },
     {
       "id": "e-aprovar-recusado",
       "from": "aprovar",
       "to": "recusado",
-      "label": "recusado",
+      "label": "rejected",
       "role": "error"
     },
     {
@@ -244,18 +244,18 @@
   "cards": [
     {
       "dot": "emerald",
-      "title": "Duas requisições, uma conversa",
+      "title": "Two requests, one conversation",
       "items": [
-        "/perguntar e /aprovar compartilham o thread_id",
-        "Entre elas o estado dorme no checkpoint SQLite"
+        "/perguntar and /aprovar share the same thread_id",
+        "The SQLite checkpoint holds state between requests"
       ]
     },
     {
       "dot": "rose",
-      "title": "Escrita só com humano",
+      "title": "Human approval for writes",
       "items": [
-        "Aprovação anônima é recusada pela API",
-        "201 grava; 409 é reenvio reconhecido, não falha"
+        "The API rejects anonymous approval",
+        "201 confirms the write. 409 identifies a duplicate retry."
       ]
     }
   ]

@@ -1,26 +1,4 @@
-"""Registro, despacho validado e laço de autocorreção de schema.
-
-É aqui que o contrato vira comportamento. A cadeia é:
-
-    modelo → ChamadaDeTool (crua) → Pydantic → executor tipado → SaidaX
-                                        ↓ falhou
-                                  ErroDeTool (JSON) → volta ao modelo
-
-**Por que o erro volta estruturado.** Devolver `"erro: entrada inválida"` obriga
-o modelo a adivinhar o que consertar, e ele adivinha mal — costuma reescrever o
-argumento certo e manter o errado. Devolver campo, valor recebido e valores
-permitidos transforma a correção em preenchimento, não em adivinhação. A taxa de
-erro de validação de tool é métrica de eval na Fase 7 (`erro_tool_max = 0,02`),
-então o formato desta mensagem é parte do sistema, não conveniência de log.
-
-**Por que o laço tem teto.** `max_autocorrecao` vem de `config/parametros.toml`.
-Modelo que erra o schema duas vezes seguidas não está a uma tentativa de acertar:
-está preso. A terceira falha aborta para o fallback — que é o agente dizer que
-não conseguiu, e não inventar uma resposta sem tool.
-
-Este módulo não é uma tool e não tem estado global: as dependências entram por
-`montar_registro`, e o provedor de LLM entra por parâmetro.
-"""
+"""Register tools, validate calls and return structured errors for the model to correct."""
 
 from __future__ import annotations
 
@@ -61,7 +39,7 @@ TipoDeErro = Literal["tool_desconhecida", "schema_invalido", "falha_de_execucao"
 
 @dataclass(frozen=True, slots=True)
 class ParametrosDeTools:
-    """A seção `[tools]` do TOML mais o teto de autocorreção, que é de `[grafo]`."""
+    """Tool configuration plus the graph limit on schema correction attempts."""
 
     limite_catalogo: int
     fator_sobrebusca: int
@@ -70,7 +48,7 @@ class ParametrosDeTools:
 
 
 def carregar_parametros(caminho: Path) -> ParametrosDeTools:
-    """Lê `config/parametros.toml`. Chave a mais ou a menos falha aqui."""
+    """Load tool settings from the project TOML file and validate the keys."""
     dados = tomllib.loads(caminho.read_text(encoding="utf-8"))
     return ParametrosDeTools(
         **dados["tools"],
@@ -80,7 +58,7 @@ def carregar_parametros(caminho: Path) -> ParametrosDeTools:
 
 @dataclass(frozen=True, slots=True)
 class Problema:
-    """Um campo reprovado, no vocabulário do modelo e não no do Pydantic."""
+    """A rejected field expressed in the terms used by the model."""
 
     campo: str
     problema: str
@@ -98,7 +76,7 @@ class Problema:
 
 @dataclass(frozen=True, slots=True)
 class ErroDeTool:
-    """O que volta ao modelo quando a chamada não passa. Sempre acionável."""
+    """An actionable validation error returned to the model."""
 
     tool: str
     tipo: TipoDeErro
@@ -106,7 +84,7 @@ class ErroDeTool:
     problemas: tuple[Problema, ...] = ()
 
     def para_modelo(self) -> str:
-        """JSON compacto: o modelo lê melhor chave-valor que prosa de exceção."""
+        """Use compact JSON to keep validation feedback structured."""
         return json.dumps(
             {
                 "erro": self.tipo,
@@ -124,7 +102,7 @@ class ErroDeTool:
 
 @dataclass(frozen=True, slots=True)
 class ResultadoDeTool:
-    """Saída tipada ou erro estruturado — nunca as duas, nunca nenhuma."""
+    """Return either typed output or a structured error."""
 
     tool: str
     saida: BaseModel | None = None
@@ -143,7 +121,7 @@ class ResultadoDeTool:
 
 @dataclass(frozen=True, slots=True)
 class ToolRegistrada:
-    """Uma tool pronta para o modelo: contrato, descrição e executor ligado."""
+    """A registered tool with its contract, description and handler."""
 
     nome: str
     descricao: str
@@ -167,16 +145,7 @@ def montar_registro(
     thread_id: str,
     passo_atual: Callable[[], int] = lambda: 1,
 ) -> dict[str, ToolRegistrada]:
-    """Liga as dependências às três tools e devolve o registro por nome.
-
-    `registrar_crm` é registrada com `propor_registro`, não com o envio: o que o
-    agente pode executar sozinho é a proposta. A escrita de verdade
-    (`enviar_registro`) fica fora do registro justamente para que não exista
-    caminho de código em que o modelo a alcance sem passar pelo humano.
-
-    `passo_atual` é função, e não número, porque o passo muda a cada volta do
-    grafo e é ingrediente da chave de idempotência.
-    """
+    """Bind dependencies to the three tools. The CRM handler proposes a write for approval."""
     return {
         mod_busca.NOME: ToolRegistrada(
             nome=mod_busca.NOME,
@@ -214,12 +183,12 @@ def montar_registro(
 
 
 def especificacoes(registro: Mapping[str, ToolRegistrada]) -> list[EspecificacaoDeTool]:
-    """O bloco `tools` que vai ao provedor, em ordem estável."""
+    """Serialize tool definitions in stable order for the provider."""
     return [registro[nome].especificacao() for nome in sorted(registro)]
 
 
 def despachar(chamada: ChamadaDeTool, registro: Mapping[str, ToolRegistrada]) -> ResultadoDeTool:
-    """Valida os argumentos crus e executa. Nunca levanta por culpa do modelo."""
+    """Validate raw arguments and execute the handler or return a model-facing error."""
     tool = registro.get(chamada.nome)
     if tool is None:
         return ResultadoDeTool(
@@ -271,13 +240,7 @@ def despachar(chamada: ChamadaDeTool, registro: Mapping[str, ToolRegistrada]) ->
 def _despachar_observado(
     chamada: ChamadaDeTool, registro: Mapping[str, ToolRegistrada], sessao: Sessao
 ) -> ResultadoDeTool:
-    """`despachar` dentro de uma observação do trace, com o tipo certo.
-
-    O tipo sai de `escrita`, e não de uma tabela paralela de nomes: leitura é
-    `retriever` e escrita é `tool`. Derivar do contrato que a tool já declara
-    significa que uma tool nova nasce com o tipo certo sem que ninguém precise
-    lembrar de cadastrá-la em outro lugar.
-    """
+    """Trace dispatch using the observation type associated with the read or write operation."""
     tool = registro.get(chamada.nome)
     tipo = "tool" if tool is None or tool.escrita else "retriever"
     with sessao.no(chamada.nome, tipo=tipo) as observacao:
@@ -295,7 +258,7 @@ def _despachar_observado(
 
 
 def _problemas(erro: ValidationError) -> list[Problema]:
-    """Traduz `ValidationError` para algo que o modelo consiga agir em cima."""
+    """Translate validation failures into structured feedback."""
     problemas = []
     for detalhe in erro.errors():
         contexto = detalhe.get("ctx") or {}
@@ -311,7 +274,7 @@ def _problemas(erro: ValidationError) -> list[Problema]:
 
 
 def _recebido(valor: Any) -> Any:
-    """Ecoa o valor recusado sem devolver um payload inteiro para o contexto."""
+    """Echo a bounded representation of the rejected value."""
     if isinstance(valor, str):
         return valor if len(valor) <= 120 else valor[:117] + "..."
     if isinstance(valor, dict | list | tuple):
@@ -321,7 +284,7 @@ def _recebido(valor: Any) -> Any:
 
 @dataclass(frozen=True, slots=True)
 class CicloDeAutocorrecao:
-    """O que o grafo da Fase 5 recebe: transcrição, resultados e se abortou."""
+    """Return the transcript, results and abort status to the graph."""
 
     mensagens: tuple[Mensagem, ...] = ()
     resultados: tuple[ResultadoDeTool, ...] = ()
@@ -344,24 +307,7 @@ def executar_com_autocorrecao(
     temperatura: float | None = None,
     sessao: Sessao | None = None,
 ) -> CicloDeAutocorrecao:
-    """Pede tools ao modelo, valida e devolve o erro para ele corrigir.
-
-    Uma volta é: gerar → despachar → se alguma chamada reprovou no schema,
-    devolver o erro estruturado e gerar de novo. `max_autocorrecao` limita quantas
-    correções são concedidas; esgotadas, o ciclo aborta e quem decide o que fazer
-    é o grafo, que responde o fallback em vez de seguir sem base.
-
-    Erro de execução (`falha_de_execucao`) não gera correção: argumento válido que
-    quebrou na execução é problema do sistema, não do modelo — reformular o
-    argumento não conserta e só queima tentativa.
-
-    **Por que a sessão de trace desce até aqui (Fase 7).** É o único lugar que vê
-    cada despacho isolado, e é isso que o trace precisa mostrar: uma observação
-    por chamada de tool, irmã da geração que a pediu. Envolver o laço inteiro num
-    span só daria o total e esconderia qual chamada demorou ou reprovou — que é
-    exatamente a pergunta que se leva a um trace. `None` mantém o módulo utilizável
-    sem observabilidade nenhuma, que é como quase todo teste o chama.
-    """
+    """Request tool calls, validate them and allow bounded correction of invalid arguments."""
     if max_autocorrecao < 0:
         raise ValueError("max_autocorrecao precisa ser >= 0")
 
@@ -416,5 +362,5 @@ def executar_com_autocorrecao(
 
 
 def cliente_de_crm(base_url: str, timeout: float) -> httpx.Client:
-    """Cliente HTTP do CRM falso (Fase 6). Fica aqui para não nascer solto."""
+    """HTTP client for the local CRM simulator."""
     return httpx.Client(base_url=base_url, timeout=timeout)

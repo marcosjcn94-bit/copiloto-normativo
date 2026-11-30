@@ -1,18 +1,12 @@
-"""Reciprocal Rank Fusion — junta as listas do denso e do esparso.
+"""Combine dense and sparse rankings using Reciprocal Rank Fusion.
 
-Por que posto e não score: similaridade de cosseno e peso BM25 não são
-comparáveis. Somá-los exigiria normalizar duas distribuições que mudam a cada
-pergunta, e qualquer peso escolhido seria arbitrário. O RRF ignora o valor e
-olha só a posição:
+Cosine and BM25 scores are on different scales, so use rank positions:
 
-    score(d) = Σ 1 / (k_rrf + posto(d, lista))
+    score(d) = Σ 1 / (k_rrf + rank(d, list))
 
-`k_rrf` amortece o topo: com 60, a diferença entre 1º e 2º lugar (1/61 vs 1/62)
-é pequena, então um documento precisa aparecer bem em **várias** listas para
-subir. É o comportamento que se quer — concordância entre buscas de naturezas
-diferentes é sinal mais forte que primeiro lugar em uma só.
-
-Sem estado e sem I/O: é aqui que a fusão fica testável sem carregar modelo.
+At `k_rrf=60`, first and second places contribute 1/61 and 1/62.
+The small difference favors candidates that rank well across lists.
+The function is stateless and can be tested without models or I/O.
 """
 
 from __future__ import annotations
@@ -21,12 +15,10 @@ from collections.abc import Sequence
 
 
 def rrf(rankings: Sequence[Sequence[str]], *, k_rrf: int) -> list[tuple[str, float]]:
-    """Funde listas ordenadas de ids em uma só, do melhor para o pior.
+    """Merge ranked ID lists, best first.
 
-    `rankings` é uma lista por origem, cada uma já ordenada. Ids repetidos
-    dentro da mesma lista contam uma vez (o primeiro posto). Empate é desfeito
-    pelo id, para que a saída seja determinística — sem isso a tabela de
-    ablação mudaria de valor entre execuções.
+    Each list represents one source. Use the first occurrence of repeated IDs
+    and break ties by ID for a deterministic ablation result.
     """
     if k_rrf <= 0:
         raise ValueError("k_rrf deve ser positivo")

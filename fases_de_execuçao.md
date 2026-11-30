@@ -1,108 +1,77 @@
-## Fases de execução
+# Execution phases
 
-Executar em ordem. **Não avançar de fase sem o critério de pronto verde.** Ao fim de cada
-fase, commitar e reportar em até 5 linhas. **Uma fase por sessão** — é o que mantém o custo
-de token baixo e o contexto limpo.
+Follow the phases in order and require a passing acceptance check before advancing. Close each phase with a commit and a report of up to five lines. Work on one phase per session to keep context and token use bounded. These are the original plan gates. See the README and REPORT.md for the documented evidence.
 
-### Fase 0 — Setup
+## Phase 0 — Setup
 
-`venv`, dependências, `git init`, repo no GitHub (público, para o CI ser gratuito),
-`CLAUDE.md` (§11), `.claude/rules/` com `paths`, hook do `ruff`.
+Set up the virtual environment, dependencies, Git, a public GitHub repository for CI, `CLAUDE.md` (briefing section 11), path-scoped `.claude/rules/`, and the Ruff hook.
 
-**Pronto:** `python -c "import langgraph, fastembed, flashrank; print('ok')"` roda sem erro;
-repo criado; `ruff check .` limpo.
+**Done when** `python -c "import langgraph, fastembed, flashrank; print('ok')"` runs, the repository exists, and `ruff check .` passes.
 
-### Fase 1 — Fatia fina (fail-fast)
+## Phase 1 — Thin slice
 
-Baixar **3 normativos apenas**. Extrair, quebrar por artigo, indexar no Chroma. Uma query.
+Download only three regulations. Extract article boundaries, index in Chroma, and run one query.
 
-**Pronto:** acentuação correta no texto extraído; o trecho retornado carrega o número do
-artigo correto na metadata. *Se a acentuação vier quebrada ou o artigo não vier na metadata,
-parar e corrigir — todo o resto depende disso.*
+**Done when** extracted accents are preserved and the retrieved chunk carries the correct article number. Repair text or metadata before continuing if that check fails.
 
-### Fase 2 — Corpus completo + catálogo SQL
+## Phase 2 — Full corpus and SQL catalog
 
-Coleta com retry e backoff, idempotente (pula o que já baixou). Índice denso, índice BM25 e
-tabela `normas` em SQL com `tipo, numero, ano, data, tema, status_vigencia, url`.
+Use idempotent collection with retry and backoff. Skip existing downloads. Build dense and BM25 indexes and the SQL table `normas` with `tipo, numero, ano, data, tema, status_vigencia, url`.
 
-**Pronto:** `SELECT count(*) FROM normas` bate com o `corpus.toml`; ao menos uma norma
-marcada como revogada; reexecutar o script não rebaixa nada.
+**Done when** `SELECT count(*) FROM normas` agrees with `corpus.toml`, at least one regulation is marked revoked, and a rerun downloads zero existing inputs.
 
-### Fase 3 — Recuperação híbrida
+## Phase 3 — Hybrid retrieval
 
-Denso + BM25 → RRF → FlashRank. Montar `evals/golden.jsonl` com 40 perguntas de gabarito.
+Combine dense search and BM25 through RRF, then rerank with FlashRank. Prepare 40 annotated questions in `evals/golden.jsonl`.
 
-**Pronto — este é o critério mais importante do projeto:** uma **tabela de ablação** medida,
-não afirmada:
+**Done when** a measurement fills out the ablation below. Report the measured effect of reranking, including a negative result if observed.
 
-| Configuração | recall@5 | MRR |
+| Configuration | recall@5 | MRR |
 |---|---|---|
-| Só vetorial | | |
-| Híbrido (RRF) | | |
-| Híbrido + re-ranking | | |
+| Vector only | | |
+| Hybrid (RRF) | | |
+| Hybrid with reranking | | |
 
-Se o re-ranking não melhorar o número, **dizer isso no README**. Resultado negativo honesto
-vale mais que alegação sem medição.
+## Phase 4 — Strict tool contracts
 
-### Fase 4 — Tools com contrato estrito
+Implement the three tools in briefing section 7 with Pydantic `extra='forbid'`, regex for strings, `ge` and `le` for numbers, and `Literal` for closed choices. Descriptions specify each tool's boundary.
 
-As três tools do §7. Pydantic com `extra='forbid'`, regex nos `str`, `ge`/`le` nos números,
-`Literal` nas decisões fechadas, descrição dizendo o que a tool **não** faz.
+**Done when** a test shows a structured error for invalid input, the model correcting on its second attempt, and fallback on a third failed attempt.
 
-**Pronto:** teste de auto-correção — argumento inválido devolve erro estruturado ao modelo, o
-modelo corrige na segunda tentativa, e uma terceira falha aborta para fallback.
+## Phase 5 — Graph, HITL, and guardrails
 
-### Fase 5 — Grafo, HITL e guardrails
+Build a typed `StateGraph` with `max_steps = 8`, a checkpointer, and `interrupt()` before `registrar_consulta_crm`. Implement the briefing's input and output guardrails.
 
-`StateGraph` com estado tipado, `max_steps = 8`, checkpointer, `interrupt()` antes do
-`registrar_consulta_crm`. Guardrails de entrada e saída (§8).
+**Done when** the graph pauses before a write and resumes from a checkpoint after process termination without repeating charged LLM calls.
 
-**Pronto:** o grafo interrompe antes da escrita e espera; matar o processo e retomar continua
-do checkpoint sem refazer as chamadas de LLM já pagas.
+## Phase 6 — API, webhook, and mock CRM
 
-### Fase 6 — API, webhook e CRM falso
+Expose `/perguntar`, `/aprovar`, and `/saude` through FastAPI. Run `crm_falso` in a separate process. An n8n workflow receives a webhook, calls the agent, and posts the approved result to the CRM.
 
-FastAPI com `/perguntar`, `/aprovar` e `/saude`. `crm_falso` em outro processo. Workflow n8n
-que recebe webhook, chama o agente e posta o resultado no CRM.
+**Done when** the webhook produces a mock CRM record and a visible trace.
 
-**Pronto:** disparar o webhook do n8n produz um registro no CRM falso, com o trace visível.
+## Phase 7 — Observability, evaluation, and CI
 
-### Fase 7 — Observabilidade, evals e CI
+Instrument the full graph with Langfuse. Implement the evaluation layers in `evals/rodar.py` per section 4.2 of `ENGENHARIA_DE_SISTEMAS_IA_ESPECIFICACAO.md`. Run lint, tests, and deterministic evaluation in GitHub Actions.
 
-Langfuse instrumentando o grafo inteiro. `evals/rodar.py` com as três camadas do
-`ENGENHARIA_DE_SISTEMAS_IA_ESPECIFICACAO.md` §4.2. GitHub Actions rodando lint, testes e a
-camada 1 dos evals.
+Include `id_sistema` and `versao_ficha` on each trace. These fields connect the phase 9 inventory to cost by system. Adding them in `tracing.py` when the traces are generated avoids reprocessing.
 
-Todo trace do Langfuse carrega dois atributos extras: `id_sistema` (qual dos provedores do
-§3.2 atendeu) e `versao_ficha`. São duas linhas em `tracing.py` e são o gancho que a Fase 9
-consome — sem elas o custo agregado não pode ser atribuído por sistema, e o inventário perde
-metade do valor. Fazer agora sai de graça; fazer depois exige reprocessar traces.
+**Done when** CI passes, a trace shows latency, tokens, and cost by node with both fields, and the evaluation records faithfulness of at least 0.95 and tool-validation error rate of at most 0.02, or documents any missed target.
 
-**Pronto:** suíte verde no CI; um trace no Langfuse mostrando latência, tokens e custo por
-nó, com `id_sistema` e `versao_ficha` presentes; faithfulness ≥ 0,95 e taxa de erro de
-validação de tool ≤ 0,02, ou a explicação escrita do porquê não bateu.
+## Phase 8 — Azure deployment and portfolio README
 
-### Fase 8 — Deploy Azure + README de portfólio
+The original deploy plan used scale-to-zero Container Apps, Key Vault or Container App secrets, and GitHub Actions via `deploy.yml`.
 
-Container Apps com scale-to-zero, secrets no Key Vault ou nos secrets do Container App,
-`deploy.yml` publicando pelo GitHub Actions.
+**Done when** a public endpoint answers `/saude`, the Azure portal confirms R$0 cost, and the portfolio README presents the ablation, scope boundaries, and role-coverage table. A deployment or billing claim requires the associated evidence.
 
-**Pronto:** endpoint público respondendo `/saude`; **custo confirmado em R$ 0 no portal do
-Azure**; README legível por um recrutador em 3 minutos, contendo a tabela de ablação, a
-tabela do §2 ("o que NÃO fazer") e a tabela de cobertura da vaga (§12).
+## Phase 9 — AI governance
 
-### Fase 9 — Camada de governança de IA
+Implement the system record in `config/governanca.yaml`, `governanca/`, `/governanca/*`, an offline panel, and the two documents under `docs/`. See briefing section 16.
 
-Detalhada no §16. Ficha do sistema em `config/governanca.yaml`, módulo `governanca/`,
-endpoints `/governanca/*`, painel estático e os dois documentos em `docs/`.
+**Done when**
 
-**Pronto:**
-
-1. `GET /governanca/coerencia` responde 200 com zero divergências.
-2. **A prova viva:** alterar `max_passos` em `parametros.toml` sem atualizar a ficha deixa o
-   CI vermelho; reverter deixa verde. Registrar isso no README.
-3. `painel.html` abre com a rede desligada e mostra os quatro sistemas do §16.1, com números
-   vindos do último `evals/rodar.py` — nenhum valor digitado à mão.
-4. `docs/GOVERNANCA_IA.md` e `docs/GABBI_READY.md` escritos, o segundo com o aviso explícito
-   de contrato inferido.
-5. `ruff check .` limpo e `pytest` verde.
+1. `GET /governanca/coerencia` returns 200 and zero discrepancies.
+2. Changing `max_passos` without updating the record fails the CI check, and reverting passes. Record the reproducible check in the README.
+3. `painel.html` opens offline using the latest measured results. The original plan anticipated four systems. Phase 9 found two implemented systems and two planned providers.
+4. `docs/GOVERNANCA_IA.md` and `docs/GABBI_READY.md` exist, with the latter documenting that the mapping was inferred.
+5. Ruff and pytest pass.

@@ -1,7 +1,7 @@
 [project]
 name = "copiloto-normativo"
 version = "0.1.0"
-description = "Copiloto normativo BCB — RAG híbrido com citação verificada por código"
+description = "BCB regulatory copilot with hybrid retrieval and deterministic citation validation"
 requires-python = ">=3.11,<3.14"
 license = { text = "MIT" }
 

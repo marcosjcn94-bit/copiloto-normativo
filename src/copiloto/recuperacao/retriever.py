@@ -1,14 +1,10 @@
-"""Orquestra o pipeline: denso + esparso -> RRF -> rerank -> artigo inteiro.
+"""Fuse dense and sparse candidates, rerank them, and return complete articles.
 
-Este é o único módulo da camada que lê `config/parametros.toml`. Os outros
-recebem `k` e threshold como argumento — assim nenhum deles precisa saber que
-existe um arquivo de configuração, e o teste de cada um roda com valor
-literal sem tocar em disco.
-
-A saída não é o chunk que foi indexado: é o **artigo inteiro**, buscado no
-catálogo SQL pelo `id_pai`. "Vetorizar o parágrafo, entregar o artigo" (§4.2.6
-do briefing) — o filho é pequeno, então a busca é precisa; o pai é coerente,
-então a citação é verificável.
+This layer alone reads `config/parametros.toml`. Other modules receive limits
+directly, making isolated tests independent of configuration files.
+The SQL catalog retrieves the full parent article via `id_pai`. Small
+indexed children support precise retrieval, and complete parents provide
+coherent and verifiable citation context (§4.2.6 of the briefing).
 """
 
 from __future__ import annotations
@@ -36,10 +32,9 @@ MODOS: tuple[Modo, ...] = ("denso", "hibrido", "hibrido_rerank")
 
 @dataclass(frozen=True, slots=True)
 class ParametrosRecuperacao:
-    """A seção `[recuperacao]` do TOML, tipada.
+    """Typed `[recuperacao]` section.
 
-    Existe para que um erro de digitação na chave apareça no carregamento, e não
-    três camadas abaixo como `KeyError` no meio de uma busca.
+    Validate unknown or mistyped keys at configuration load.
     """
 
     k_denso: int
@@ -55,7 +50,7 @@ class ParametrosRecuperacao:
 
 @dataclass(frozen=True, slots=True)
 class Trecho:
-    """O que chega ao LLM: um artigo, citável, com a vigência à vista."""
+    """Citable article and regulatory status supplied to the model."""
 
     id: str
     id_norma: str
@@ -70,19 +65,19 @@ class Trecho:
 
     @property
     def citacao(self) -> str:
-        """`Resolução BCB nº 85, de 2021, art. 7º` — mais o aviso, se revogada."""
+        """Format `Resolução BCB nº 85, de 2021, art. 7º` and flag repealed rules."""
         base = f"{self.norma}, {self.artigo.lower()}"
         return f"{base} (REVOGADA)" if self.revogada else base
 
 
 def carregar_parametros(caminho: Path) -> ParametrosRecuperacao:
-    """Lê `config/parametros.toml`. Chave a mais ou a menos falha aqui."""
+    """Load `config/parametros.toml` and reject missing or extra keys."""
     secao = tomllib.loads(caminho.read_text(encoding="utf-8"))["recuperacao"]
     return ParametrosRecuperacao(**secao)
 
 
 class Recuperador:
-    """O pipeline inteiro por trás de um método."""
+    """Full retrieval pipeline through a single method."""
 
     def __init__(
         self,
@@ -107,20 +102,16 @@ class Recuperador:
         adaptador: AdaptadorVetorial | None = None,
         catalogo: sqlite3.Connection | None = None,
     ) -> Recuperador:
-        """Monta o pipeline a partir dos artefatos que a Fase 2 deixou em disco.
+        """Assemble the pipeline from the indexed artifacts.
 
-        `adaptador` é injetável para que trocar Chroma por Azure AI Search não
-        precise de nenhuma alteração aqui — é a razão de o `Protocol` existir.
-
-        `catalogo` é injetável pelo mesmo motivo prático da Fase 6: a API atende
-        em thread de worker, e uma conexão SQLite aberta na thread principal com
-        o padrão `check_same_thread=True` levanta erro na primeira consulta. Quem
-        serve HTTP abre a conexão do jeito que precisa e a compartilha com as
-        tools, em vez de o recuperador abrir uma segunda por baixo.
+        Inject the vector adapter to switch between Chroma and Azure AI Search.
+        HTTP workers can share a catalog connection configured by the application.
+        A default SQLite connection opened on the main thread with
+        `check_same_thread=True` would fail when a worker queried it.
         """
         parametros = carregar_parametros(raiz / "config" / "parametros.toml")
-        # Antes de qualquer carga cara: um índice gerado por outro encoder não
-        # levanta erro sozinho, só devolve vizinho errado. Ver `assinatura.py`.
+        # Validate the encoder signature before loading models.
+        # An incompatible index can silently return wrong neighbors. See `assinatura.py`.
         conferir_assinatura(raiz / "indices" / NOME_DO_ARQUIVO, modelo=parametros.modelo_embedding)
         if adaptador is None:
             from copiloto.recuperacao.adapters.chroma import AdaptadorChroma
@@ -148,11 +139,10 @@ class Recuperador:
 
     @property
     def catalogo(self) -> sqlite3.Connection | None:
-        """A conexão que o pipeline usa, para quem precisa resolver metadado.
+        """Expose the catalog connection for caller-side scope resolution.
 
-        Exposta porque o escopo por norma é resolvido contra o catálogo por quem
-        chama (a tool, e a ablação que a mede), e alcançar `_catalogo` de fora
-        seria acoplar ao atributo privado só para não escrever esta propriedade.
+        The retrieval tool and ablation both need this connection to resolve
+        regulation metadata without depending on the private attribute.
         """
         return self._catalogo
 
@@ -165,20 +155,14 @@ class Recuperador:
         k_final: int | None = None,
         escopo: str | None = None,
     ) -> list[Trecho]:
-        """Executa o pipeline e devolve até `k_final` artigos.
+        """Run the pipeline and return up to `k_final` articles.
 
-        `modo` existe para a tabela de ablação da Fase 3: as configurações
-        medidas são chamadas deste mesmo método, não implementações paralelas
-        que poderiam divergir e falsear a comparação.
-
-        `escopo` é um `id_norma`: restringe a busca ao texto de uma única norma.
-        Vale quando a pergunta já diz onde procurar («segundo a Circular nº
-        3.979, quem é o responsável…»), e o ganho não é de ordenação, é de
-        universo — o artigo certo passa a disputar com os 50 artigos daquela
-        norma em vez de com os 344 do corpus. As duas pontas da recuperação são
-        restringidas: `where` no vetorial e `ids_permitidos` no BM25. Restringir
-        só uma faria o RRF fundir um lado escopado com um lado que não é, e o
-        resultado não seria nem uma coisa nem outra.
+        The ablation selects `modo` on this method so each measured configuration
+        shares the implementation. An `escopo` value limits both dense and BM25
+        search to the same `id_norma`, as in «segundo a Circular nº 3.979, quem é
+        o responsável…». Scoping can reduce the search from 344 articles to the
+        50 articles in the specified regulation. Apply it with vector `where`
+        and BM25 `ids_permitidos` before fusion.
         """
         if modo not in MODOS:
             raise ValueError(f"modo desconhecido: {modo!r}")
@@ -206,16 +190,16 @@ class Recuperador:
     def _hidratar(
         self, fundidos: Sequence[tuple[str, float]], conhecidas: Mapping[str, Ocorrencia]
     ) -> list[Ocorrencia]:
-        """Dá texto aos ids que só o BM25 viu, em uma ida ao adapter, não `n`."""
+        """Hydrate all BM25-only IDs in one adapter call."""
         faltantes = [id_ for id_, _ in fundidos if id_ not in conhecidas]
         buscadas = self._densa.obter(faltantes) if faltantes else {}
         saida: list[Ocorrencia] = []
         for id_, score in fundidos:
             achada = conhecidas.get(id_) or buscadas.get(id_)
             if achada is None:
-                # Id no BM25 sem par no vetorial: os dois índices saíram de
-                # execuções diferentes da indexação. Não é fatal para a busca,
-                # mas é sinal de que `indexacao.py` precisa rodar de novo.
+                # A BM25 ID missing from the vector store suggests the indexes were
+                # created by different indexing runs. Continue retrieval and rerun
+                # `indexacao.py` to reconcile them.
                 logger.warning("id do esparso ausente no vetorial", extra={"id": id_})
                 continue
             saida.append(
@@ -224,19 +208,17 @@ class Recuperador:
         return saida
 
     def _entregar_artigos(self, candidatas: Sequence[Ocorrencia], *, limite: int) -> list[Trecho]:
-        """Colapsa chunks filhos no artigo pai, na ordem em que chegaram.
+        """Collapse child chunks into unique parent articles in arrival order.
 
-        Vários parágrafos do mesmo artigo costumam ser recuperados juntos.
-        Entregá-los como trechos distintos gastaria a janela de contexto três
-        vezes com o mesmo artigo — a deduplicação por pai é o que faz `k_final`
-        significar "cinco artigos" e não "cinco parágrafos".
+        This avoids repeated paragraphs from one article consuming the context.
+        The `k_final` limit therefore counts distinct articles.
         """
         melhores: dict[str, Ocorrencia] = {}
         for ocorrencia in candidatas:
             id_pai = ocorrencia.id_pai
             if not id_pai:
-                # Chunk sem pai é chunk indexado por uma versão anterior do
-                # `chunking.py`. Ignorar é melhor que citar sem artigo.
+                # A missing parent indicates an older chunking format.
+                # Skip the chunk because it cannot support an article citation.
                 logger.warning("chunk sem id_pai na metadata", extra={"id": ocorrencia.id})
                 continue
             if id_pai not in melhores and len(melhores) >= limite:
@@ -244,9 +226,9 @@ class Recuperador:
             if id_pai not in melhores:
                 melhores[id_pai] = ocorrencia
 
-        # `candidatas` já vem ordenada do melhor para o pior, e o primeiro filho
-        # de um artigo é o melhor colocado dele — a ordem de inserção do dict é
-        # a ordem final, sem reordenar nada.
+        # Candidates are ranked from best to worst. Each article's first
+        # child is its best-ranked hit, so dictionary insertion order
+        # preserves the final ranking.
         textos = self._textos_dos_artigos(list(melhores))
         return [
             _para_trecho(
@@ -256,11 +238,11 @@ class Recuperador:
         ]
 
     def _textos_dos_artigos(self, ids: Sequence[str]) -> dict[str, sqlite3.Row]:
-        """Busca o artigo inteiro no catálogo. Sem catálogo, o filho é o que há."""
+        """Fetch the whole article when its parent is available in the catalog."""
         if self._catalogo is None or not ids:
             return {}
-        # Interpolação só dos marcadores `?`, cuja quantidade vem de `len(ids)`.
-        # Nenhum valor entra na string: os ids vão ligados como parâmetros.
+        # Interpolate only the number of SQL placeholders.
+        # Bind IDs separately as query parameters.
         marcadores = ",".join("?" * len(ids))
         linhas = self._catalogo.execute(
             "SELECT id, texto, artigo, numero_artigo, capitulo, secao FROM artigos "
@@ -274,31 +256,25 @@ AVISO_DE_CORTE = "\n[…artigo truncado aqui: {omitidos} caracteres omitidos]"
 
 
 def encurtar_artigo(texto: str, *, max_chars: int) -> str:
-    """Corta um artigo longo demais para o orçamento, avisando que cortou.
+    """Truncate an article that exceeds its context budget and flag the truncation.
 
-    **Por que cortar o artigo e não baixar o `k_final`.** Os 344 artigos do
-    corpus têm mediana de 401 caracteres e máximo de 16.437: cinco artigos
-    medianos custam ~575 tokens, e um único artigo do topo custa ~4.700. O
-    estouro de contexto medido na Fase 7 não vinha de entregar cinco trechos,
-    vinha de entregar *um* trecho gigante. Baixar `k_final` cobraria recall nas
-    32 perguntas do gabarito para resolver um problema que 4% dos artigos criam;
-    o teto por artigo cobra fidelidade só de quem estourou.
+    The 344 articles had 401 median characters and a maximum of 16,437.
+    Five median articles consume about 575 tokens, and the longest consumes
+    about 4,700. The Phase 7 overflow came from a single long article.
+    A per-article budget limits the effect on recall across the 32 benchmark
+    questions because approximately 4% of articles exceed it.
 
-    O corte é anunciado no texto porque um artigo truncado em silêncio é pior
-    que um artigo ausente: o modelo conclui pela ausência do inciso que foi
-    cortado, e nada no contexto o contradiz.
-
-    O corte procura a última quebra de parágrafo antes do teto — artigo do BCB é
-    caput mais incisos, e cortar no meio de um inciso entrega meia obrigação, que
-    é o pedaço de texto mais perigoso do corpus. Sem quebra utilizável, corta no
-    teto mesmo.
+    Mark truncated content explicitly so the model can distinguish an unseen
+    provision from an omitted tail. Prefer the last usable paragraph boundary
+    to avoid cutting a regulatory obligation in the middle. Fall back to the
+    hard limit if no usable boundary exists.
     """
     if max_chars <= 0 or len(texto) <= max_chars:
         return texto
     cabeca = texto[:max_chars]
     quebra = cabeca.rfind("\n")
-    # Só respeita a quebra se ela não jogar fora mais de um quarto do orçamento;
-    # um artigo de caput único e longo não tem quebra nenhuma perto do fim.
+    # Use the paragraph break only if it preserves at least three quarters
+    # of the budget. A long single caput may have no break near the limit.
     if quebra >= max_chars * 3 // 4:
         cabeca = cabeca[:quebra]
     return cabeca.rstrip() + AVISO_DE_CORTE.format(omitidos=len(texto) - len(cabeca))
@@ -307,7 +283,7 @@ def encurtar_artigo(texto: str, *, max_chars: int) -> str:
 def _para_trecho(
     id_pai: str, ocorrencia: Ocorrencia, artigo: sqlite3.Row | None, *, max_chars: int
 ) -> Trecho:
-    """Metadata do chunk + texto do artigo. Se o catálogo não tem o pai, cai no filho."""
+    """Combine child metadata with the parent text when the catalog has it."""
     meta = ocorrencia.metadata
     return Trecho(
         id=id_pai,

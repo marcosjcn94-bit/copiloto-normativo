@@ -1,14 +1,8 @@
-"""Contrato do armazenamento vetorial.
+"""Contract for vector storage.
 
-O resto do projeto nunca importa `chromadb`. Quem precisa de vetorial pede este
-`Protocol` e recebe um adapter — é esse desacoplamento que faz a troca por Azure
-AI Search ser uma linha de configuração e não uma refatoração.
-
-Duas operações, e só: `buscar` por similaridade e `obter` por id. `obter` existe
-porque o BM25 devolve id sem texto — o índice esparso guarda tokens, não
-documento —, e alguém precisa hidratar esse id antes do rerank. A hidratação
-mora aqui e não no `esparso.py` justamente para o esparso não conhecer o
-vetorial.
+The retrieval pipeline depends on this protocol and accepts a Chroma or
+Azure adapter. Use `buscar` for similarity search and `obter` to hydrate
+BM25 results by ID before reranking. BM25 itself keeps IDs and tokens.
 """
 
 from __future__ import annotations
@@ -20,12 +14,10 @@ from typing import Any, Protocol, runtime_checkable
 
 @dataclass(frozen=True, slots=True)
 class Ocorrencia:
-    """Um chunk filho recuperado, com o score cru de quem o achou.
+    """A retrieved child chunk with its original score.
 
-    `score` é comparável apenas dentro da mesma origem: similaridade de cosseno
-    do denso, peso BM25 do esparso e probabilidade do cross-encoder no rerank
-    vivem em escalas diferentes. É exatamente por isso que a fusão é por posto
-    (RRF) e não por soma de score.
+    Cosine similarity, BM25 weights, and cross-encoder scores use different
+    scales. RRF therefore combines their ranks.
     """
 
     id: str
@@ -35,13 +27,13 @@ class Ocorrencia:
 
     @property
     def id_pai(self) -> str:
-        """Id do artigo a que o trecho pertence — a unidade que se entrega."""
+        """Identifier of the parent article returned to the caller."""
         return str(self.metadata.get("id_pai", ""))
 
 
 @runtime_checkable
 class AdaptadorVetorial(Protocol):
-    """O mínimo que a recuperação exige de um armazenamento vetorial."""
+    """Minimum vector-store interface required by retrieval."""
 
     def buscar(
         self,
@@ -50,9 +42,9 @@ class AdaptadorVetorial(Protocol):
         k: int,
         filtro: Mapping[str, Any] | None = None,
     ) -> list[Ocorrencia]:
-        """Os `k` vizinhos mais próximos de `vetor`, do mais próximo ao menos."""
+        """Return the `k` nearest neighbors of `vetor`, closest first."""
         ...
 
     def obter(self, ids: Sequence[str]) -> dict[str, Ocorrencia]:
-        """Hidrata ids em ocorrências. Id inexistente sai do resultado, não quebra."""
+        """Hydrate IDs into hits and omit any missing records."""
         ...

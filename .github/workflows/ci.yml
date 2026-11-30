@@ -1,16 +1,10 @@
-# Lint, suíte hermética e camada 1 dos evals, em Linux (Fase 7).
+# Linux CI runs lint, hermetic tests, and deterministic evaluation (phase 7).
 #
-# O que NÃO roda aqui, e por quê: os testes marcados `rede` e `corpus`, e as
-# camadas 2 e 3 dos evals. `/data` e `/indices` estão no .gitignore, então o
-# runner não tem catálogo nem índice; reconstruí-los exigiria bater no site do
-# BCB e baixar 130 MB de modelo ONNX a cada push. A camada 2 (recall@5 e MRR) é
-# medida na máquina e fica registrada em `evals/ablacao.md` e
-# `evals/resultados.json`, com o commit anotado.
+# The ignored data and indices are absent from CI. Network and corpus tests and
+# the other evaluation layers run separately. The retrieval ablation records
+# measured recall and MRR with commit provenance.
 #
-# A camada 1 roda inteira, sem corpus: contrato das tools, correspondência entre
-# os nomes de tool do prompt e os do registro, e orçamento de contexto. As
-# verificações que precisariam de corpus aparecem no relatório como puladas, com
-# o motivo — `rodar.py` não devolve verde para o que não mediu.
+# The deterministic layer labels corpus-dependent checks as skipped with reasons.
 name: CI
 
 on:
@@ -35,28 +29,24 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      - name: Instalar dependências
+      - name: Install dependencies
         run: pip install -e ".[dev]"
 
       - name: Lint
         run: python -m ruff check .
 
-      - name: Formatação
+      - name: Formatting
         run: python -m ruff format --check .
 
-      # `python -m` e não o console script: tests/test_assinatura.py importa
-      # `tests.test_indexacao` e não há tests/__init__.py, então o pacote só resolve
-      # com o diretório atual no sys.path. É a mesma invocação do CLAUDE.md.
-      - name: Testes herméticos
+      # Running pytest as a module lets test_assinatura import tests.test_indexacao.
+      - name: Hermetic tests
         run: python -m pytest -m "not rede and not corpus"
 
-      # Sai com código 1 se qualquer verificação executada reprovar. O
-      # `resultados.json` gerado aqui não é commitado — vale o da máquina, que é
-      # o único que roda as três camadas.
-      - name: Evals — camada 1 (determinística)
+      # Failed checks cause a nonzero exit. CI uploads its generated evidence as an artifact.
+      - name: Evaluation — deterministic layer
         run: python evals/rodar.py --camada 1
 
-      - name: Publicar o relatório dos evals
+      - name: Upload evaluation report
         if: always()
         uses: actions/upload-artifact@v4
         with:

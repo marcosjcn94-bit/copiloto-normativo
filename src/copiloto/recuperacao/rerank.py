@@ -1,24 +1,16 @@
-"""Re-ranking com FlashRank (cross-encoder ONNX, CPU).
+"""Rerank candidates with a CPU-based FlashRank ONNX cross-encoder.
 
-Denso e esparso pontuam pergunta e trecho separadamente; o cross-encoder lê os
-dois juntos e responde "este trecho responde esta pergunta?". É caro, então só
-os candidatos que sobreviveram à fusão chegam aqui.
+The cross-encoder scores each question and passage jointly. Apply it only
+to fused candidates and assess its contribution through the ablation
+specified in the briefing (§6).
 
-Se ele não melhorar o número, isso vai para o README como resultado negativo
-(§6 do briefing). A tabela de ablação é que decide, não a expectativa.
+On the recorded 50 candidates, `ms-marco-MultiBERT-L-12` scored them between
+0.993 and 0.999, a spread of 0.006. The correct article fell from sixth
+to 43rd. The English-trained `ms-marco-MiniLM-L-12-v2` produced a spread
+of 0.49 on the same candidates. Measure score spread before rerunning an
+ablation with a replacement model.
 
-**Como escolher o modelo, e por que não é o multilíngue.** A escolha óbvia para
-corpus em português era `ms-marco-MultiBERT-L-12`. Medido, ele satura: em 50
-candidatos os scores ficam todos entre 0,993 e 0,999, um espalhamento de 0,006.
-Score saturado não ordena nada — a saída vira ruído, e o efeito é ativo, não
-neutro: o artigo correto caiu do 6º para o 43º lugar. O `ms-marco-MiniLM-L-12-v2`,
-treinado em inglês, espalha 0,49 no mesmo conjunto e ordena. O diagnóstico útil
-não é o recall: é o **espalhamento dos scores**. Antes de trocar o modelo daqui,
-medir isso — modelo que satura reprova sem precisar rodar a ablação inteira.
-
-Um único modelo ONNX por vez: o `Ranker` é carregado na primeira chamada e
-reutilizado, e o `fastembed` do denso já terminou seu trabalho quando o rerank
-começa.
+Load the ranker on its first call and reuse it after the dense-model step.
 """
 
 from __future__ import annotations
@@ -35,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 class Reordenador:
-    """Reordena ocorrências por relevância à pergunta."""
+    """Reorder retrieved hits by relevance to the question."""
 
     def __init__(self, *, modelo: str, cache: str | None = None) -> None:
         self._modelo = modelo
@@ -47,10 +39,10 @@ class Reordenador:
             from flashrank import Ranker
 
             logger.info("carregando modelo de rerank", extra={"modelo": self._modelo})
-            # `cache_dir` explícito: o default do FlashRank é `/tmp`, que no
-            # Windows vira uma pasta na raiz do disco e rebaixa o modelo a cada
-            # execução. O peso ONNX mora junto dos índices, que já são ignorados
-            # pelo git.
+            # Set `cache_dir` explicitly. FlashRank defaults to `/tmp`,
+            # which on Windows can resolve to a directory at the volume root
+            # and cause repeated downloads. Keep ONNX weights beside the
+            # indexes ignored by Git.
             self._ranker = Ranker(
                 model_name=self._modelo,
                 cache_dir=self._cache or str(Path(tempfile.gettempdir()) / "flashrank"),
@@ -58,11 +50,10 @@ class Reordenador:
         return self._ranker
 
     def reordenar(self, pergunta: str, ocorrencias: Sequence[Ocorrencia]) -> list[Ocorrencia]:
-        """Devolve as mesmas ocorrências, reordenadas e com `score` do cross-encoder.
+        """Return the same hits in relevance order with cross-encoder scores.
 
-        O score substitui o da origem porque, a partir daqui, é ele que o
-        `score_minimo` compara. Não filtra nada — o corte é decisão do
-        `retriever`, que é quem lê `parametros.toml`.
+        The new score replaces the original for comparison with `score_minimo`.
+        The retriever owns the threshold and reads `parametros.toml`.
         """
         if not ocorrencias:
             return []

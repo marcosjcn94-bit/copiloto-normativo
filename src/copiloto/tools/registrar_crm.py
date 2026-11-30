@@ -1,18 +1,4 @@
-"""Tool 3: registro da consulta no CRM (§7 do briefing). Escrita — passa por HITL.
-
-Duas funções, e a separação é o ponto:
-
-* `propor_registro` é determinística e sem I/O. É tudo o que o agente pode fazer
-  sozinho: montar o payload e a chave de idempotência.
-* `enviar_registro` só roda depois que um humano aprovou a proposta (o
-  `interrupt()` da Fase 5). Autonomia nível 2: o agente lê e propõe, quem escreve
-  fora do sistema é uma decisão humana.
-
-A `idempotency_key` sai de `thread_id + passo + argumentos`, nunca do relógio.
-O modelo pode reemitir a mesma chamada depois de um timeout de rede, e o
-aprovador humano pode clicar duas vezes — nos dois casos a chave colide e o CRM
-reconhece o reenvio em vez de abrir um segundo registro.
-"""
+"""Prepare a CRM write for human review and send it only after approval."""
 
 from __future__ import annotations
 
@@ -48,13 +34,13 @@ DESCRICAO = (
 
 
 class ErroDeCrm(RuntimeError):
-    """O CRM não confirmou a escrita. Nunca é convertido em sucesso silencioso."""
+    """The CRM did not confirm the write."""
 
 
 def propor_registro(
     entrada: EntradaRegistrarCrm, *, thread_id: str, passo: int
 ) -> PropostaDeRegistro:
-    """Monta a proposta e a chave de idempotência. Sem rede, sem efeito colateral."""
+    """Build the proposed record and idempotency key without network access."""
     chave = chave_de_idempotencia(
         thread_id,
         passo,
@@ -76,7 +62,7 @@ def enviar_registro(
     politica: PoliticaDeRetentativa | None = None,
     disjuntor: Disjuntor | None = None,
 ) -> SaidaRegistrarCrm:
-    """Grava no CRM. Só chame com aprovação humana registrada (Fase 5)."""
+    """Write the record after human approval has been recorded."""
     url = f"{base_url.rstrip('/')}/registros"
     corpo = _payload(proposta)
     cabecalhos = {"Idempotency-Key": proposta.idempotency_key}
@@ -102,7 +88,7 @@ def enviar_registro(
     except httpx.HTTPError as erro:
         raise ErroDeCrm(f"falha de rede ao chamar o crm: {erro}") from erro
 
-    # 409 é o CRM dizendo "essa chave já entrou": reenvio reconhecido, não falha.
+    # The CRM uses HTTP 409 to acknowledge a previously processed key.
     if resposta.status_code == 409:
         logger.info("registro duplicado reconhecido", extra={"chave": proposta.idempotency_key})
         return _para_saida(resposta, proposta, duplicado=True)
@@ -112,12 +98,7 @@ def enviar_registro(
 
 
 def _payload(proposta: PropostaDeRegistro) -> dict[str, Any]:
-    """O corpo que vai ao CRM — a chave viaja no header e no corpo, de propósito.
-
-    No header porque é assim que um proxy ou o próprio CRM deduplica antes de
-    tocar no banco; no corpo porque o registro gravado precisa carregar a chave
-    para que a conferência da Fase 6 não dependa de log de servidor.
-    """
+    """Send the same idempotency key in the header and body of the CRM request."""
     entrada = proposta.entrada
     return {
         "id_cliente": entrada.id_cliente,

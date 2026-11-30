@@ -191,8 +191,8 @@ def test_relatorio_marca_pulada_e_nao_medida() -> None:
         "vereditos": {"recall_5": "nao_medido"},
     }
     texto = rodar.montar_relatorio(payload)
-    assert "pulada (corpus ausente)" in texto
-    assert "não medido nesta execução" in texto
+    assert "skipped (corpus ausente)" in texto
+    assert "not measured in this run" in texto
 
 
 # --- a camada 3, nas partes que não custam chamada ---------------------------

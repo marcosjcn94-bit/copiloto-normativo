@@ -1,35 +1,6 @@
-"""A fiação: configuração, serviço e o app do FastAPI.
-
-O que este módulo resolve é o que `rotas.py` deliberadamente não sabe: qual
-provedor de LLM subir, onde estão os índices, quem escreve no CRM e onde fica o
-checkpoint que faz o `interrupt()` da Fase 5 valer entre uma requisição e outra.
-
-**A conversa vive no checkpoint, não no processo.** `POST /perguntar` devolve o
-`thread_id`; `POST /aprovar` volta com ele e o grafo retoma de onde parou. Não há
-sessão em memória, então reiniciar a API no meio de uma aprovação pendente não
-perde nada — é o mesmo mecanismo que o teste de retomada da Fase 5 exercita, só
-que agora com HTTP entre as duas metades.
-
-**Uma execução por vez, e isso é escolha.** A máquina do projeto tem 8 GB e a
-regra do §3.1 é um único modelo ONNX carregado por vez. Um `Lock` global serializa
-as execuções do grafo: duas consultas simultâneas usariam o mesmo embedder e o
-mesmo reranker ao mesmo tempo, e o mesmo arquivo SQLite de checkpoint. Vazão não é
-requisito deste sistema; previsibilidade de memória é.
-
-**Uma sessão de trace por requisição (Fase 7).** O rastreador vive no serviço; a
-*sessão* nasce e morre dentro de `responder` e `decidir`, porque é ela que carrega
-o `thread_id`. A pergunta só entra no trace depois da execução, lida do estado
-final — é lá que ela já passou pelo guardrail que apaga o CPF.
-
-**O registro de tools é montado por requisição.** `montar_registro` recebe
-`thread_id` e o passo corrente porque os dois entram na chave de idempotência. Um
-registro global guardaria o `thread_id` da primeira conversa e daria a mesma chave
-para consultas diferentes — que é exatamente o bug que a idempotência existe para
-evitar.
-
-Como subir:
-
-    .venv/Scripts/python.exe -m uvicorn copiloto.api.main:criar_app --factory --port 8000
+"""Wire FastAPI to the configured language model, retrieval indexes, CRM and checkpoint
+store. Conversation state persists across requests and process restarts through the
+checkpointer.
 """
 
 from __future__ import annotations
@@ -92,13 +63,13 @@ Escritor = Callable[[PropostaDeRegistro], SaidaRegistrarCrm]
 def versao_do_pacote() -> str:
     try:
         return version("copiloto-normativo")
-    except PackageNotFoundError:  # rodando da árvore sem instalar
+    except PackageNotFoundError:  # Running directly from the source tree.
         return "0.0.0+dev"
 
 
 @dataclass(frozen=True, slots=True)
 class Configuracao:
-    """De onde vem cada caminho e cada URL. Nada disso é constante no Python."""
+    """Paths and service URLs supplied by the environment."""
 
     raiz: Path = RAIZ_PADRAO
     provedor: str = "groq"
@@ -110,11 +81,8 @@ class Configuracao:
     def do_ambiente(
         cls, ambiente: Mapping[str, str] | None = None, *, raiz: Path = RAIZ_PADRAO
     ) -> Configuracao:
-        """Lê o `.env`. Caminho relativo é resolvido contra a raiz do repositório.
-
-        `DATABASE_URL` não é lida aqui: no dev ela é sempre o mesmo SQLite que a
-        Fase 2 escreveu, e é a Fase 8 que troca o destino por PostgreSQL. Ler
-        agora uma variável que ainda não muda nada seria configuração de mentira.
+        """Load .env and resolve relative paths from the repository root. Development uses
+        the SQLite database produced by ingestion.
         """
         amb = ambiente if ambiente is not None else os.environ
         return cls(
@@ -136,12 +104,8 @@ class Configuracao:
 def provedor_do_ambiente(
     nome: str, ambiente: Mapping[str, str] | None = None, **extras: Any
 ) -> ProvedorLLM:
-    """Escolhe a implementação de `ProvedorLLM` por `LLM_PROVIDER`.
-
-    Falha alto e cedo quando o nome não tem implementação: `azure_openai.py` e
-    `ollama.py` estão previstos no §5 e ainda não existem neste repositório.
-    Cair silenciosamente na Groq faria o `.env` mentir sobre qual sistema atendeu
-    — e é justamente esse dado que a Fase 9 audita no inventário.
+    """Select the implemented provider named by LLM_PROVIDER. Fail on an unknown provider so
+    the inventory records the system that actually served the request.
     """
     if nome == "groq":
         return ProvedorGroq.do_ambiente(ambiente, **extras)
@@ -151,11 +115,8 @@ def provedor_do_ambiente(
 
 
 class Servico:
-    """A implementação de `Copiloto`: dono do grafo, dos índices e do CRM.
-
-    O construtor recebe tudo pronto; `abrir` é quem faz o trabalho caro. A
-    separação é o que permite ao teste montar um serviço com recuperador de
-    mentira sem carregar um único modelo ONNX.
+    """Own the graph, indexes and CRM. The constructor accepts ready-to-use components so
+    tests can inject a retriever without loading ONNX models.
     """
 
     def __init__(
@@ -186,11 +147,11 @@ class Servico:
         self._fechaveis = fechaveis
         self._trava = threading.Lock()
 
-    # --- construção ----------------------------------------------------------
+    # Service construction
 
     @classmethod
     def abrir(cls, configuracao: Configuracao) -> Servico:
-        """Sobe tudo o que a API precisa. Índice ausente ou chave faltando falha aqui."""
+        """Open the API resources. Report missing indexes or credentials at startup."""
         toml = configuracao.raiz / "config" / "parametros.toml"
         catalogo = sqlite3.connect(configuracao.caminho_catalogo, check_same_thread=False)
         catalogo.row_factory = sqlite3.Row
@@ -218,14 +179,8 @@ class Servico:
         )
 
     def fechar(self) -> None:
-        """Quem abriu fecha. No Windows, conexão SQLite viva trava o arquivo.
-
-        O trace é descarregado **aqui, e não a cada requisição**. O SDK envia em
-        lote, num thread de fundo: chamar `flush()` por resposta anularia o lote e
-        poria uma ida à rede no caminho de toda consulta — latência paga pelo
-        usuário para beneficiar o painel. No desligamento é o oposto: sem isto, o
-        que ainda está na fila morre com o processo, e no scale-to-zero da Fase 8
-        o processo morre o tempo todo.
+        """Release owned resources and flush batched traces on shutdown. Per-request flushing
+        would add network latency. Closing SQLite also releases file locks on Windows.
         """
         self._rastreador.descarregar()
         for recurso in self._fechaveis:
@@ -236,20 +191,14 @@ class Servico:
             except Exception:  # noqa: BLE001 — desligar não pode falhar o desligamento
                 logger.warning("falha ao fechar recurso", extra={"recurso": type(recurso).__name__})
 
-    # --- grafo ---------------------------------------------------------------
+    # Graph construction
 
     def _config(self, thread_id: str) -> dict[str, Any]:
         return {"configurable": {"thread_id": thread_id}}
 
     def _passo_seguinte(self, thread_id: str) -> int:
-        """O passo que a próxima deliberação vai gastar — ingrediente da chave.
-
-        Sai do checkpoint, não de um contador em memória: só assim duas metades da
-        mesma conversa separadas por um reinício de processo continuam produzindo
-        a mesma chave de idempotência para os mesmos argumentos. Dentro de uma
-        requisição o valor não se move, e isso é aceitável de propósito: o que a
-        chave precisa garantir é que o mesmo pedido não vire dois registros, não
-        que dois pedidos idênticos na mesma volta virem registros distintos.
+        """Read the next step from the checkpoint to derive a repeatable idempotency key
+        across restarts, including when one request resumes an interrupted conversation.
         """
         tupla = self._checkpointer.get_tuple(self._config(thread_id))
         if tupla is None:
@@ -258,11 +207,7 @@ class Servico:
         return int(valores.get("passo", 0)) + 1
 
     def _escritor(self) -> Escritor | None:
-        """O que o nó `escrever` chama depois do aprovado humano.
-
-        `None` quando o CRM não está configurado: o grafo então diz que não
-        gravou, em vez de fingir que gravou. Ver `nos.criar_escrever`.
-        """
+        """Return the callback used after human approval, or None when the CRM is unavailable."""
         cliente = self._cliente_crm
         if cliente is None:
             return None
@@ -273,11 +218,8 @@ class Servico:
         return escrever
 
     def _grafo(self, thread_id: str, *, sessao: Sessao) -> Any:
-        """O grafo desta requisição, com a sessão de trace já embutida.
-
-        O provedor entra embrulhado em `ProvedorRastreado`: é o decorador que
-        emite a geração com modelo e tokens, e é o que faz o custo aparecer no
-        painel sem que `groq.py` saiba que o Langfuse existe.
+        """Build a per-request graph with tracing. The provider wrapper records model and
+        token metadata independently of the Groq implementation.
         """
         passo = self._passo_seguinte(thread_id)
         registro = montar_registro(
@@ -299,15 +241,15 @@ class Servico:
         )
 
     def _sessao(self, nome: str, thread_id: str) -> Any:
-        """A sessão de trace desta requisição, etiquetada com quem vai atender."""
+        """Create the request trace session and attach the serving system identity."""
         return self._rastreador.sessao(
             nome=nome, thread_id=thread_id, id_sistema=self._provedor.id_sistema
         )
 
-    # --- os verbos que `rotas.Copiloto` declara ------------------------------
+    # Operations exposed by the route protocol
 
     def nova_thread(self) -> str:
-        """Identificador de conversa. O hexa do `uuid4` cabe no `PADRAO_THREAD`."""
+        """Generate a hexadecimal conversation ID accepted by PADRAO_THREAD."""
         return uuid.uuid4().hex
 
     def responder(self, pergunta: str, *, thread_id: str) -> SaidaConsulta:
@@ -318,9 +260,9 @@ class Servico:
                     {"pergunta": pergunta, "thread_id": thread_id}, self._config(thread_id)
                 )
             saida = _saida_consulta(thread_id, final, sessao.id_do_trace())
-            # `final["pergunta"]` e não o argumento recebido: o que viaja para o
-            # trace é o texto que saiu do guardrail de entrada, com o CPF já
-            # mascarado. É a razão de a sessão só registrar depois da execução.
+            # Trace the sanitized question saved by the input guardrail.
+            # It already contains the masked identifier, which is why
+            # the trace is recorded after execution.
             sessao.registrar(
                 input={"pergunta": final.get("pergunta", "")},
                 output=saida.model_dump(mode="json"),
@@ -328,11 +270,8 @@ class Servico:
         return saida
 
     def decidir(self, decisao: Decisao) -> SaidaDecisao:
-        """A segunda metade da conversa. Trace próprio, mesma `session_id`.
-
-        São duas requisições separadas por tempo humano — juntá-las num trace só
-        exigiria manter um span aberto à espera de gente. Quem as costura no
-        painel é o `thread_id`, que a sessão publica como `session_id`.
+        """Resume the conversation in a separate trace with the same session ID. Human
+        approval may arrive long after the original HTTP request ended.
         """
         with self._sessao("aprovar", decisao.thread_id) as sessao:
             with self._trava:
@@ -360,7 +299,7 @@ class Servico:
         return saida
 
     def saude(self) -> SaidaSaude:
-        """Estado local, sem tocar a rede. Um `/saude` que chama a Groq mede a Groq."""
+        """Report local health without making downstream network calls."""
         try:
             linha = self._catalogo.execute(
                 "SELECT count(*) AS total,"
@@ -381,13 +320,13 @@ class Servico:
                 "arquivo": str(self._caminho_checkpoint),
                 "existe": self._caminho_checkpoint.exists(),
             },
-            # Sem chamada de rede: o que se afirma é que existe destino
-            # configurado, não que ele está no ar. Afirmar disponibilidade
-            # exigiria bater lá — e aí `/saude` passaria a medir o CRM.
+            # Report whether a CRM destination is configured.
+            # A liveness check should not depend on the availability
+            # of the downstream CRM.
             "crm": {"configurado": self._cliente_crm is not None, "base_url": self._crm_base_url},
-            # Diz *por que* não há trace, e não só que não há: um ambiente
-            # com "chaves_ausentes" e um com "pacote_ausente" mandam quem
-            # opera para lugares diferentes.
+            # Record why tracing is disabled.
+            # Missing credentials and a missing package require
+            # different actions from the operator.
             "observabilidade": {
                 "ativo": self._rastreador.ativo,
                 "motivo": getattr(self._rastreador, "motivo", ""),
@@ -403,11 +342,8 @@ class Servico:
 
 
 def _tem_aprovacao_pendente(instantaneo: Any) -> bool:
-    """O grafo está parado num `interrupt()`?
-
-    A pergunta é feita às tarefas pendentes do checkpoint, não a um campo do
-    estado: quem sabe que há interrupção viva é o LangGraph, e manter uma flag
-    paralela seria manter duas verdades sobre a mesma coisa.
+    """Inspect pending checkpoint tasks to determine whether the graph awaits human approval.
+    LangGraph owns the interrupt state.
     """
     return any(getattr(tarefa, "interrupts", ()) for tarefa in getattr(instantaneo, "tasks", ()))
 
@@ -439,8 +375,8 @@ def _saida_consulta(thread_id: str, final: Mapping[str, Any], trace_id: str = ""
 def _saida_decisao(thread_id: str, final: Mapping[str, Any], trace_id: str = "") -> SaidaDecisao:
     interrupcoes = final.get("__interrupt__") or ()
     if interrupcoes:
-        # O agente propôs outra escrita depois de resolvida a primeira. Continua
-        # sendo decisão humana: a API devolve o mesmo estado de espera.
+        # If the agent proposes another write, pause again
+        # and return the same human-approval state.
         return SaidaDecisao(
             thread_id=thread_id,
             trace_id=trace_id,
@@ -463,12 +399,9 @@ def _saida_decisao(thread_id: str, final: Mapping[str, Any], trace_id: str = "")
 def criar_app(
     copiloto: Copiloto | None = None, *, configuracao: Configuracao | None = None
 ) -> FastAPI:
-    """O app do FastAPI.
-
-    `copiloto` pronto entra por parâmetro (é o que o teste injeta) ou é aberto no
-    `lifespan` a partir da configuração. Abrir no `lifespan`, e não no import, é o
-    que mantém `import copiloto.api.main` barato: importar o módulo não carrega
-    modelo, não abre índice e não exige `GROQ_API_KEY`.
+    """Create the FastAPI app. Tests can inject a service. Otherwise the lifespan handler
+    opens resources at startup, so importing this module needs no index, model or
+    credentials.
     """
 
     @asynccontextmanager

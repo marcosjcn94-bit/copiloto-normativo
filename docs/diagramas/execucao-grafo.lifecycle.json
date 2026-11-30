@@ -2,12 +2,12 @@
   "schema_version": 1,
   "diagram_type": "lifecycle",
   "meta": {
-    "title": "Ciclo de vida de uma execução do grafo",
+    "title": "Graph execution lifecycle",
     "quality_profile": "showcase",
     "views": [
       {
         "id": "principal",
-        "label": "Caminho principal",
+        "label": "Main path",
         "focus": [
           "recebida",
           "sanear",
@@ -15,27 +15,27 @@
           "verificar",
           "respondida"
         ],
-        "note": "Da pergunta recebida à resposta com citação verificada."
+        "note": "From an incoming question to an answer with verified citations."
       },
       {
         "id": "hitl",
-        "label": "Espera humana",
+        "label": "Awaiting review",
         "focus": [
           "deliberar",
           "aprovacao"
         ],
-        "note": "interrupt() pausa sem encerrar; a retomada volta ao agente."
+        "note": "interrupt() pauses the run. Resuming returns control to the agent."
       },
       {
         "id": "saidas",
-        "label": "Retentativa e saídas",
+        "label": "Retry and exit paths",
         "focus": [
           "verificar",
           "deliberar",
           "bloqueada",
           "semBase"
         ],
-        "note": "Citação órfã volta ao agente enquanto houver tentativa; depois, encerra sem base."
+        "note": "An unsupported citation returns to the agent while retries remain. The run reports insufficient regulatory support when retries are exhausted."
       }
     ],
     "viewBox": [
@@ -46,22 +46,22 @@
   "lanes": [
     {
       "id": "main",
-      "label": "Fases"
+      "label": "Stages"
     },
     {
       "id": "espera",
-      "label": "Espera humana"
+      "label": "Awaiting review"
     },
     {
       "id": "terminal",
-      "label": "Encerramentos"
+      "label": "Terminal states"
     }
   ],
   "states": [
     {
       "id": "recebida",
       "type": "start",
-      "label": "Recebida",
+      "label": "Received",
       "sublabel": "POST /perguntar",
       "lane": "main",
       "col": 0,
@@ -70,8 +70,8 @@
     {
       "id": "sanear",
       "type": "decision",
-      "label": "Sanear",
-      "sublabel": "guardrail de entrada",
+      "label": "Sanitize",
+      "sublabel": "input guardrail",
       "lane": "main",
       "col": 1,
       "step": "02",
@@ -80,7 +80,7 @@
     {
       "id": "deliberar",
       "type": "active",
-      "label": "Deliberar",
+      "label": "Deliberate",
       "sublabel": "LLM + tools",
       "lane": "main",
       "col": 2,
@@ -90,8 +90,8 @@
     {
       "id": "verificar",
       "type": "decision",
-      "label": "Verificar",
-      "sublabel": "validador de citação",
+      "label": "Verify",
+      "sublabel": "citation validator",
       "lane": "main",
       "col": 3,
       "step": "04"
@@ -99,8 +99,8 @@
     {
       "id": "respondida",
       "type": "success",
-      "label": "Respondida",
-      "sublabel": "citações conferidas",
+      "label": "Answered",
+      "sublabel": "citations verified",
       "lane": "main",
       "col": 4,
       "step": "05"
@@ -108,7 +108,7 @@
     {
       "id": "aprovacao",
       "type": "waiting",
-      "label": "Aprovação pendente",
+      "label": "Approval pending",
       "sublabel": "interrupt()",
       "lane": "espera",
       "col": 0,
@@ -118,8 +118,8 @@
     {
       "id": "bloqueada",
       "type": "failure",
-      "label": "Bloqueada",
-      "sublabel": "injeção na entrada",
+      "label": "Blocked",
+      "sublabel": "injection in input",
       "lane": "terminal",
       "col": 0,
       "tag": "terminal"
@@ -127,8 +127,8 @@
     {
       "id": "semBase",
       "type": "failure",
-      "label": "Sem base normativa",
-      "sublabel": "tentativas esgotadas",
+      "label": "No regulatory support",
+      "sublabel": "retries exhausted",
       "lane": "terminal",
       "col": 1,
       "tag": "terminal",
@@ -145,28 +145,28 @@
       "id": "t-sanear-deliberar",
       "from": "sanear",
       "to": "deliberar",
-      "label": "limpa",
+      "label": "clean",
       "labelDy": -40
     },
     {
       "id": "t-deliberar-verificar",
       "from": "deliberar",
       "to": "verificar",
-      "label": "respondeu",
+      "label": "answered",
       "labelDy": 50
     },
     {
       "id": "t-verificar-respondida",
       "from": "verificar",
       "to": "respondida",
-      "label": "aprovada",
+      "label": "approved",
       "labelDy": -40
     },
     {
       "id": "t-deliberar-aprovacao",
       "from": "deliberar",
       "to": "aprovacao",
-      "label": "propõe escrita",
+      "label": "proposes write",
       "variant": "security",
       "labelDx": -64,
       "labelDy": 40
@@ -175,7 +175,7 @@
       "id": "t-aprovacao-deliberar",
       "from": "aprovacao",
       "to": "deliberar",
-      "label": "retoma",
+      "label": "resumes",
       "variant": "emphasis",
       "labelDx": 42
     },
@@ -183,7 +183,7 @@
       "id": "t-sanear-bloqueada",
       "from": "sanear",
       "to": "bloqueada",
-      "label": "bloqueada",
+      "label": "blocked",
       "variant": "security",
       "fromSide": "bottom",
       "toSide": "left",
@@ -202,7 +202,7 @@
       "id": "t-verificar-retenta",
       "from": "verificar",
       "to": "deliberar",
-      "label": "reprovada · retenta",
+      "label": "fails · retries",
       "variant": "emphasis",
       "fromSide": "top",
       "toSide": "top",
@@ -212,7 +212,7 @@
       "id": "t-verificar-semBase",
       "from": "verificar",
       "to": "semBase",
-      "label": "esgotou",
+      "label": "exhausted",
       "variant": "security",
       "fromSide": "bottom",
       "toSide": "top",
@@ -226,18 +226,18 @@
   "cards": [
     {
       "dot": "emerald",
-      "title": "Nó não chama nó",
+      "title": "State-driven routing",
       "items": [
-        "Cada nó grava no estado; a aresta condicional decide",
-        "Reprovação no validador reescreve até max_tentativas_resposta"
+        "Each node writes state. A conditional edge determines which node runs next.",
+        "A failed validation triggers another draft until max_tentativas_resposta is reached."
       ]
     },
     {
       "dot": "rose",
-      "title": "Saídas explícitas",
+      "title": "Explicit exit states",
       "items": [
-        "Deliberar também encerra sem base em limite_de_passos ou falha_de_tool",
-        "Dizer que não há base é resposta, não erro"
+        "Deliberation also ends with insufficient support on limite_de_passos or falha_de_tool.",
+        "Insufficient regulatory support is an explicit response."
       ]
     }
   ]

@@ -1,57 +1,35 @@
 ---
 name: gerar-painel-governanca
-description: Regera governanca-out/painel.html e governanca-out/inventario.json a partir da ficha, do código e do último evals/rodar.py, e confere a coerência antes de comitar. Usar depois de qualquer mudança em config/governanca.yaml, em parametros.toml ou depois de rodar evals/rodar.py.
+description: Regenerate governanca-out/painel.html and governanca-out/inventario.json from the system record, code, and latest evaluation. Check coherence before committing. Use after changing the record, its referenced parameters, or evaluation outputs.
 ---
 
-# Gerar o painel de governança
+# Generate the governance dashboard
 
-`governanca/exportador.py` é o código; esta skill é a rotina de várias etapas em volta dele
-(§11 do CLAUDE.md — rotina de várias etapas vira skill, não texto no README).
-
-## Quando rodar
-
-* Depois de editar `config/governanca.yaml`.
-* Depois de mudar qualquer valor em `config/parametros.toml` que a ficha declara
-  (`[grafo]`, `[llm]`, `[evals]`).
-* Depois de `evals/rodar.py --todas` — o painel só é honesto se `governanca-out/inventario.json`
-  vier da mesma execução que `evals/resultados.json`.
-* Antes de comitar qualquer uma das três mudanças acima.
-
-## Passo a passo
+`governanca/exportador.py` provides the implementation. Use this procedure after changing `config/governanca.yaml`, a referenced `[grafo]`, `[llm]`, or `[evals]` setting, or the results of `evals/rodar.py --todas`. Regenerate before committing those changes.
 
 ```bash
-# 1. Confere coerência primeiro — se isto voltar 409, corrigir a ficha antes de gerar nada.
+# 1. Check the system record. Resolve discrepancies before export.
 .venv/Scripts/python.exe -c "
 from copiloto.governanca.coerencia import verificar
 divergencias = verificar()
-print('coerente' if not divergencias else divergencias)
+print('coherent' if not divergencias else divergencias)
 "
 
-# 2. Gera os dois artefatos numa leitura só.
+# 2. Generate both artifacts from the same payload.
 .venv/Scripts/python.exe -m copiloto.governanca.exportador
 
-# 3. Confere que o painel abre sem rede: nenhuma referência externa.
-grep -E "cdn\.|https://|http://|<script" governanca-out/painel.html && echo "FALHOU: referência externa" || echo "ok, abre offline"
+# 3. Confirm that the HTML has no external dependencies.
+grep -E "cdn\.|https://|http://|<script" governanca-out/painel.html && echo "FAIL: external reference" || echo "OK: offline"
 ```
 
-## A prova viva (§16, critério de pronto nº 2)
+## Demonstrate mismatch detection
 
-Depois de gerar o painel uma vez, rodar esta demonstração à mão e ver acontecer — é o que se
-conta em entrevista:
+After generating the dashboard, change `max_passos` in `config/parametros.toml` to a value other than 8 and run:
 
 ```bash
-# mude max_passos em config/parametros.toml para qualquer valor diferente de 8
 .venv/Scripts/python.exe -m pytest tests/test_coerencia.py::test_ficha_atual_e_coerente_com_o_codigo
-# vermelho
-# reverta o valor
-.venv/Scripts/python.exe -m pytest tests/test_coerencia.py::test_ficha_atual_e_coerente_com_o_codigo
-# verde de novo
 ```
 
-## O que não fazer
+Observe the expected failure. Restore the original value, repeat the command, and confirm it passes. This is the phase 9 reproduction check.
 
-* Não editar `governanca-out/painel.html` ou `governanca-out/inventario.json` à mão — o próximo
-  `exportador.py` sobrescreve, e um número editado ali deixa de ter execução por trás (a
-  mesma regra do `relatorio.md` dos evals).
-* Não comitar o painel gerado sobre um `evals/resultados.json` velho depois de rodar
-  `evals/rodar.py --todas` de novo — regenerar é o passo 2, não opcional.
+Treat both generated files as derived evidence. Update them with the exporter after the latest evaluation and preserve the actual evaluation numbers.

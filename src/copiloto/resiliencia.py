@@ -1,18 +1,5 @@
-"""Retentativa com backoff, disjuntor e chave de idempotência.
-
-Três mecanismos que a coleta da Fase 2 usa e que as tools da Fase 4 reusam:
-
-* **Backoff exponencial com jitter.** Repetir na mesma cadência sincroniza todos
-  os clientes que falharam juntos e derruba o servidor de novo; o jitter é o que
-  quebra essa sincronia.
-* **Disjuntor.** Depois de N falhas seguidas, para de tentar por uma janela. Sem
-  ele, uma fonte fora do ar vira 22 sequências de retentativa em série.
-* **Chave de idempotência.** Derivada do conteúdo, não do relógio: a mesma
-  operação repetida produz a mesma chave, e é isso que impede o reenvio de virar
-  registro duplicado no CRM (§7 do briefing).
-
-O tempo entra por parâmetro (`dormir`, `agora`) para que o comportamento seja
-testável sem `sleep` de verdade.
+"""Retry, circuit-breaker and idempotency utilities shared by ingestion and tools. Backoff
+adds jitter to avoid synchronized retries across clients.
 """
 
 from __future__ import annotations
@@ -32,7 +19,7 @@ T = TypeVar("T")
 
 @dataclass(frozen=True, slots=True)
 class PoliticaDeRetentativa:
-    """Quantas vezes tentar e quanto esperar entre as tentativas."""
+    """Configure the retry count and waiting interval."""
 
     tentativas: int = 4
     espera_inicial: float = 1.0
@@ -48,14 +35,12 @@ class PoliticaDeRetentativa:
 
 
 class DisjuntorAberto(RuntimeError):
-    """A fonte foi considerada indisponível e a chamada nem chegou a sair."""
+    """The circuit is open, so the request was never sent."""
 
 
 class Disjuntor:
-    """Para de bater na fonte depois de falhas seguidas e reabre por tempo.
-
-    Estados: fechado (passa), aberto (recusa) e meio-aberto (deixa uma chamada
-    de prova passar). Uma prova bem-sucedida fecha; uma prova falha reabre.
+    """Stop requests after consecutive failures. After the timeout, allow one probe to
+    determine whether the circuit can close.
     """
 
     def __init__(
@@ -106,7 +91,7 @@ class Disjuntor:
 def esperas(
     politica: PoliticaDeRetentativa, aleatorio: Callable[[], float] = random.random
 ) -> Iterator[float]:
-    """Gera a espera de cada retentativa: exponencial, com teto e jitter."""
+    """Generate capped exponential retry delays with jitter."""
     espera = politica.espera_inicial
     for _ in range(politica.tentativas - 1):
         limitada = min(espera, politica.espera_maxima)
@@ -123,10 +108,8 @@ def com_retentativa(
     aleatorio: Callable[[], float] = random.random,
     descricao: str = "operacao",
 ) -> T:
-    """Executa `operacao` repetindo enquanto ela levantar `excecoes`.
-
-    A última falha é relançada como está: engolir o erro depois de esgotar as
-    tentativas transformaria indisponibilidade em resultado vazio silencioso.
+    """Retry the configured exceptions and propagate the final failure so unavailability
+    remains visible to callers.
     """
     politica = politica or PoliticaDeRetentativa()
     atrasos = list(esperas(politica, aleatorio))
@@ -157,10 +140,8 @@ def com_retentativa(
 
 
 def chave_de_idempotencia(*partes: object) -> str:
-    """Chave estável derivada do conteúdo das partes.
-
-    Sem relógio e sem aleatoriedade: a mesma operação repetida tem que produzir
-    a mesma chave, senão a proteção contra duplicidade não existe.
+    """Derive a repeatable key from the supplied values. Replaying an operation must produce
+    the same key.
     """
     material = "".join(str(parte) for parte in partes)
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:32]

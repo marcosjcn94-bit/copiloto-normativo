@@ -2,12 +2,12 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "Copiloto Normativo BCB — Arquitetura de runtime",
+    "title": "Copiloto Normativo BCB runtime architecture",
     "quality_profile": "showcase",
     "views": [
       {
         "id": "caminho-consulta",
-        "label": "Caminho da consulta",
+        "label": "Query path",
         "focus": [
           "n8n",
           "api",
@@ -15,11 +15,11 @@
           "recuperador",
           "chroma"
         ],
-        "note": "Da triagem no n8n até os trechos recuperados no índice denso."
+        "note": "From n8n triage to excerpts retrieved from the dense index."
       },
       {
         "id": "hitl-escrita",
-        "label": "HITL e escrita externa",
+        "label": "Human approval and external write",
         "focus": [
           "revisor",
           "n8n",
@@ -27,17 +27,17 @@
           "checkpoint",
           "crm"
         ],
-        "note": "O grafo para no interrupt(); só a aprovação humana alcança o CRM."
+        "note": "The graph pauses at interrupt(). The CRM write requires human approval."
       },
       {
         "id": "externos",
-        "label": "Serviços externos",
+        "label": "External services",
         "focus": [
           "groq",
           "langfuse",
           "crm"
         ],
-        "note": "LLM, observabilidade e CRM ficam fora da réplica do Container Apps."
+        "note": "The LLM, observability service, and CRM run outside the Container Apps replica."
       }
     ],
     "viewBox": [
@@ -49,8 +49,8 @@
     {
       "id": "revisor",
       "type": "external",
-      "label": "Revisor humano",
-      "sublabel": "aprova ou recusa",
+      "label": "Human reviewer",
+      "sublabel": "approves or rejects",
       "pos": [
         40,
         100
@@ -64,7 +64,7 @@
       "id": "n8n",
       "type": "external",
       "label": "n8n",
-      "sublabel": "workflow de triagem",
+      "sublabel": "triage workflow",
       "pos": [
         40,
         270
@@ -79,7 +79,7 @@
       "id": "langfuse",
       "type": "cloud",
       "label": "Langfuse Cloud",
-      "sublabel": "traces opcionais",
+      "sublabel": "optional tracing",
       "pos": [
         270,
         100
@@ -92,7 +92,7 @@
     {
       "id": "api",
       "type": "backend",
-      "label": "API FastAPI",
+      "label": "FastAPI service",
       "sublabel": "/perguntar · /aprovar",
       "pos": [
         270,
@@ -108,7 +108,7 @@
       "id": "groq",
       "type": "cloud",
       "label": "Groq",
-      "sublabel": "LLM primário",
+      "sublabel": "primary LLM",
       "pos": [
         500,
         100
@@ -121,7 +121,7 @@
     {
       "id": "grafo",
       "type": "backend",
-      "label": "Grafo LangGraph",
+      "label": "LangGraph graph",
       "sublabel": "sanear · deliberar · verificar",
       "pos": [
         500,
@@ -136,8 +136,8 @@
     {
       "id": "recuperador",
       "type": "backend",
-      "label": "Recuperador híbrido",
-      "sublabel": "denso + BM25 → RRF → rerank",
+      "label": "Hybrid retriever",
+      "sublabel": "dense + BM25 → RRF → rerank",
       "pos": [
         730,
         270
@@ -152,7 +152,7 @@
       "id": "chroma",
       "type": "database",
       "label": "Chroma",
-      "sublabel": "índice denso local",
+      "sublabel": "local dense index",
       "pos": [
         960,
         270
@@ -165,7 +165,7 @@
     {
       "id": "checkpoint",
       "type": "database",
-      "label": "Checkpoint SQLite",
+      "label": "SQLite checkpoint",
       "sublabel": "Azure Files (SMB)",
       "pos": [
         270,
@@ -180,8 +180,8 @@
     {
       "id": "catalogo",
       "type": "database",
-      "label": "Catálogo SQLite",
-      "sublabel": "normas + artigos",
+      "label": "SQLite catalog",
+      "sublabel": "regulations and articles",
       "pos": [
         730,
         420
@@ -190,7 +190,7 @@
         150,
         64
       ],
-      "tag": "vigência"
+      "tag": "effective status"
     },
     {
       "id": "crm",
@@ -227,7 +227,7 @@
       "id": "revisor-decide",
       "from": "revisor",
       "to": "n8n",
-      "label": "decisão",
+      "label": "decision",
       "labelAt": [
         115,
         217
@@ -251,7 +251,7 @@
       "id": "grafo-recuperador",
       "from": "grafo",
       "to": "recuperador",
-      "label": "busca",
+      "label": "search",
       "variant": "emphasis"
     },
     {
@@ -264,7 +264,7 @@
       "id": "recuperador-catalogo",
       "from": "recuperador",
       "to": "catalogo",
-      "label": "artigo pai",
+      "label": "parent article",
       "labelAt": [
         805,
         377
@@ -291,13 +291,13 @@
       "id": "grafo-checkpoint",
       "from": "grafo",
       "to": "checkpoint",
-      "label": "estado"
+      "label": "state"
     },
     {
       "id": "grafo-crm",
       "from": "grafo",
       "to": "crm",
-      "label": "pós-aprovação",
+      "label": "after approval",
       "variant": "security",
       "labelAt": [
         575,
@@ -308,18 +308,18 @@
   "cards": [
     {
       "dot": "rose",
-      "title": "Autonomia nível 2",
+      "title": "Level 2 autonomy",
       "items": [
-        "Única escrita externa: nó escrever, após aprovação",
-        "Idempotency-Key evita registro duplicado"
+        "The escrever node performs the only external write after approval.",
+        "Idempotency-Key prevents duplicate records."
       ]
     },
     {
       "dot": "cyan",
-      "title": "Implantação",
+      "title": "Deployment",
       "items": [
-        "Imagem GHCR com índices embutidos",
-        "Checkpoint em Azure Files; réplica única"
+        "GHCR image includes the indexes.",
+        "The single replica stores the checkpoint in Azure Files."
       ]
     }
   ]

@@ -1,19 +1,15 @@
-"""O estado tipado do agente e a serialização que ele precisa sobreviver.
+"""Typed agent state and the serialization needed to resume it.
 
-**Por que `TypedDict` e não `BaseModel`.** É o canal do LangGraph: cada chave é
-um slot que o nó atualiza parcialmente, e o checkpointer grava chave a chave.
-Nenhum nó inventa chave — o que não está declarado aqui não existe no grafo.
+LangGraph uses a `TypedDict` with declared keys. Nodes update individual
+keys and the checkpointer persists them separately.
 
-**Por que a transcrição vira dicionário.** `Mensagem` é `dataclass` com `slots`,
-e o que precisa atravessar um reinício de processo é o conteúdo, não a classe.
-Guardar dicionário puro no checkpoint torna a retomada independente de qualquer
-mudança futura na camada de LLM: o estado gravado hoje continua legível depois de
-o `ProvedorLLM` ganhar campo novo. A conversão é de ida e volta e é testada.
+`Mensagem` is a slotted dataclass. The checkpoint stores its contents as
+plain dictionaries so state stays readable if the LLM layer changes. The
+conversion is reversible and covered by tests.
 
-**O que o estado NÃO guarda.** Provedor, registro de tools e cliente de CRM são
-dependência, não estado: entram pelos nós (`Dependencias` em `grafo.py`). Estado
-que carrega conexão não sobrevive ao checkpoint — e é justamente sobreviver ao
-checkpoint que a Fase 5 tem de provar.
+Nodes receive the provider, tool registry, and CRM client as dependencies
+through `Dependencias`. Keeping connections out of state allows checkpoint
+resumption, which is the Phase 5 acceptance criterion.
 """
 
 from __future__ import annotations
@@ -24,42 +20,44 @@ from copiloto.llm.provedor import ChamadaDeTool, Mensagem, Papel
 
 
 class EstadoDoAgente(TypedDict, total=False):
-    """O que atravessa o grafo, e só isso.
+    """State that passes between graph nodes.
 
-    `encerramento` é o campo que as arestas condicionais leem para decidir se a
-    execução acabou; enquanto ele está vazio, o grafo continua. Os valores
-    possíveis são `respondida`, `bloqueada_na_entrada`, `sem_base_normativa`,
-    `limite_de_passos` e `falha_de_tool`.
+    Conditional edges use `encerramento` to determine when a run ends. An empty
+    value keeps the graph running. Terminal values are `respondida`,
+    `bloqueada_na_entrada`, `sem_base_normativa`, `limite_de_passos`, and
+    `falha_de_tool`.
     """
 
-    # entrada
+    # Input
+    # Already sanitized by the input guardrail before any LLM node runs.
     pergunta: str  # já saneada — o guardrail de entrada roda antes de qualquer nó de LLM
     pergunta_original: str
     thread_id: str
     achados_pii: list[str]
 
-    # deliberação
+    # Deliberation
     passo: int
     mensagens: list[dict[str, Any]]
+    # Serialized `TrechoCitado` values accumulated during the run
     trechos: list[dict[str, Any]]  # `TrechoCitado` serializado, acumulado por execução
 
-    # resposta e verificação
+    # Response and validation
     resposta: str
     citacoes: list[str]
     tentativa_resposta: int
 
-    # escrita externa (HITL)
+    # External write with human approval
     proposta: dict[str, Any] | None
     aprovacao: dict[str, Any] | None
     registro: dict[str, Any] | None
 
-    # término
+    # Termination
     encerramento: str
     motivo: str
 
 
 def para_dicionario(mensagem: Mensagem) -> dict[str, Any]:
-    """`Mensagem` -> dicionário puro, do jeito que o checkpointer grava."""
+    """Convert `Mensagem` to the plain dictionary stored by the checkpointer."""
     return {
         "papel": mensagem.papel,
         "conteudo": mensagem.conteudo,
@@ -71,7 +69,7 @@ def para_dicionario(mensagem: Mensagem) -> dict[str, Any]:
 
 
 def de_dicionario(dados: dict[str, Any]) -> Mensagem:
-    """Dicionário -> `Mensagem`. O par de `para_dicionario`, sem perda."""
+    """Reconstruct `Mensagem` from the dictionary produced by `para_dicionario`."""
     papel: Papel = dados["papel"]
     return Mensagem(
         papel=papel,
@@ -85,10 +83,10 @@ def de_dicionario(dados: dict[str, Any]) -> Mensagem:
 
 
 def transcricao(estado: EstadoDoAgente) -> list[Mensagem]:
-    """A conversa gravada no estado, de volta ao tipo que o provedor entende."""
+    """Decode the stored conversation into the provider's message type."""
     return [de_dicionario(m) for m in estado.get("mensagens", [])]
 
 
 def gravar(mensagens: list[Mensagem]) -> list[dict[str, Any]]:
-    """A conversa no formato do checkpoint."""
+    """Return the conversation in checkpoint format."""
     return [para_dicionario(m) for m in mensagens]

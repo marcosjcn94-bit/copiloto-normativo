@@ -1,13 +1,8 @@
-"""Adapter do Azure AI Search — a prova de que o `Protocol` paga o próprio custo.
+"""Azure AI Search adapter for the shared vector-store protocol.
 
-**Não exercitado contra um serviço real.** O Azure AI Search não tem free tier
-permanente e o projeto é inegociavelmente gratuito (§3 do briefing), então este
-adapter é verificado apenas por teste de contrato: que ele satisfaz
-`AdaptadorVetorial` e que monta o corpo REST esperado. Dizer isso aqui é mais
-honesto que deixar o leitor supor que rodou em produção.
-
-O que ele demonstra é arquitetural e vale independente disso: trocar Chroma por
-Azure é construir outro objeto, não mexer em `retriever.py`.
+Validation covers the adapter contract and REST payload. A live Azure AI
+Search deployment was outside this zero-cost project (§3 of the briefing).
+The adapter can be swapped for Chroma without editing `retriever.py`.
 """
 
 from __future__ import annotations
@@ -22,21 +17,20 @@ logger = logging.getLogger(__name__)
 
 VERSAO_API = "2024-07-01"
 
-# Nomes dos campos no índice do Azure. O índice espelha o do Chroma: id do chunk
-# filho, texto indexável, vetor e a metadata que vira citação.
+# Azure fields mirror Chroma data: child ID, searchable text, vector,
+# and citation metadata.
 CAMPO_ID = "id"
 CAMPO_TEXTO = "texto"
 CAMPO_VETOR = "vetor"
 
 
 class AdaptadorAzureAISearch:
-    """Implementa `AdaptadorVetorial` sobre a REST API do Azure AI Search."""
+    """Implement `AdaptadorVetorial` over the Azure AI Search REST API."""
 
     def __init__(self, cliente: Any, *, indice: str) -> None:
-        """`cliente` é um `httpx.Client` já com `base_url` e `api-key` no header.
+        """Accept a preconfigured `httpx.Client` with base URL and api-key header.
 
-        Receber o cliente pronto em vez de montá-lo aqui mantém o adapter
-        testável sem rede e sem segredo em código.
+        Injection allows isolated tests without contacting Azure or hardcoding credentials.
         """
         self._cliente = cliente
         self._indice = indice
@@ -85,7 +79,7 @@ class AdaptadorAzureAISearch:
 
 
 def _para_ocorrencia(documento: Mapping[str, Any]) -> Ocorrencia:
-    """`@search.score` é o score do Azure; a metadata é o que sobra do documento."""
+    """Use `@search.score` as the Azure score and the remaining fields as metadata."""
     metadata = {
         chave: valor
         for chave, valor in documento.items()
@@ -100,11 +94,9 @@ def _para_ocorrencia(documento: Mapping[str, Any]) -> Ocorrencia:
 
 
 def _odata(filtro: Mapping[str, Any]) -> str:
-    """Traduz o filtro do projeto para OData.
+    """Translate the supported equality and membership filters to OData.
 
-    Só o que a recuperação usa: igualdade e pertinência a uma lista. Aspas
-    simples são escapadas dobrando, que é a regra do OData — sem isso um valor
-    com apóstrofo quebraria a expressão.
+    Double single quotes as required by OData to preserve apostrophes in values.
     """
     clausulas: list[str] = []
     for campo, valor in filtro.items():

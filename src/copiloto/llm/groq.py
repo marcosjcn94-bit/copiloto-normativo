@@ -1,22 +1,18 @@
-"""Provedor primário: Groq, API no estilo OpenAI (§3.2 do briefing).
+"""Primary provider: Groq with an OpenAI-style API (briefing section 3.2).
 
-**Por que não é o GitHub Models.** O briefing elegeu o GitHub Models como
-provedor gratuito primário. Em 30/07/2026 a GitHub encerrou o produto inteiro —
-playground, catálogo e API de inferência —, e o endpoint novo
-(`models.github.ai/inference`) morreu junto com o antigo. A troca custou este
-arquivo e nada mais: o grafo, as tools e os testes falam com o `Protocol` de
-`provedor.py`. Esse é o argumento da camada de provedor, e agora ele tem prova.
+The briefing originally selected GitHub Models as the free primary provider.
+The project records that its playground, catalog, and inference APIs, including
+`models.github.ai/inference`, had shut down on 2026-07-30. The switch affected
+this adapter. The graph, tools, and tests use the `Protocol` in `provedor.py`.
 
-**E por que não é mais o Llama 3.3.** Em 10/09/2026, durante a Fase 7, o
-`llama-3.3-70b-versatile` sumiu do catálogo da Groq e passou a devolver 404. O
-sintoma chegou disfarçado: `ErroDeProvedor: disjuntor aberto`, porque o
-`resiliencia.py` abriu o circuito depois das tentativas. **Um 404 de modelo
-inexistente não é falha transitória e não deveria consumir retentativa** — está
-anotado como a próxima correção deste arquivo, e a Fase 7 o encontrou porque a
-camada 3 dos evals exercita o provedor de ponta a ponta.
+During Phase 7 on 2026-09-10, `llama-3.3-70b-versatile` disappeared from the
+Groq catalog and returned HTTP 404. The circuit breaker in `resiliencia.py`
+initially presented this as `ErroDeProvedor: disjuntor aberto` after retries.
+A model-not-found HTTP 404 is permanent. Phase 7's end-to-end provider
+evaluation exposed the issue and recorded it as the next correction.
 
-A API é compatível com a da OpenAI, então `azure_openai.py` reusa a mesma
-tradução de mensagens; só mudam a URL e o header de autenticação.
+`azure_openai.py` reuses the OpenAI-compatible message translation. It uses
+a different URL and authentication header.
 """
 
 from __future__ import annotations
@@ -47,35 +43,32 @@ from copiloto.resiliencia import (
 logger = logging.getLogger(__name__)
 
 ENDPOINT_PADRAO = "https://api.groq.com/openai/v1"
-# O `llama-3.3-70b-versatile` saiu do catálogo da Groq: em 10/09/2026 ele passou a
-# responder 404 `model_not_found`, e com ele o copiloto parou de responder. É a
-# **segunda** morte de fornecedor deste projeto, depois do GitHub Models em
-# 30/07/2026 — e as duas custaram só este arquivo, que é o argumento da camada de
-# provedor do §3.2 medido em incidentes reais e não em intenção.
+# Groq began returning 404 `model_not_found` for
+# `llama-3.3-70b-versatile` on 2026-09-10, interrupting responses.
+# This was the second provider-related incident after the GitHub Models
+# shutdown recorded on 2026-07-30. Both changes were confined to this file.
 #
-# O substituto foi escolhido testando o catálogo vivo com tool calling de verdade,
-# não pelo nome: `openai/gpt-oss-20b` respondeu sem chamar a tool e `groq/compound`
-# recusa `tools` com HTTP 400. Um modelo que não chama tool não serve a este agente,
-# e isso não aparece na ficha técnica de nenhum deles.
+# The replacement came from live tool-call checks against the catalog.
+# `openai/gpt-oss-20b` responded without calling the tool, and
+# `groq/compound` rejected `tools` with HTTP 400. The agent requires tool
+# calling, so candidate models were checked in execution.
 MODELO_PADRAO = "openai/gpt-oss-120b"
 
-# O modelo pode devolver `arguments` que não é JSON válido. O texto cru é
-# preservado sob esta chave em vez de virar exceção: com `extra='forbid'` no
-# schema, ele reprova na validação e alimenta o laço de autocorreção — que é
-# onde o erro do modelo deve ser tratado, não aqui.
+# Preserve malformed `arguments` JSON under this key. The tool schema's
+# `extra='forbid'` setting rejects it and returns feedback to the
+# model's correction loop.
 CHAVE_JSON_INVALIDO = "__argumentos_nao_json__"
 
 
 class _ErroPermanente(RuntimeError):
-    """4xx: sai do laço de retentativa em vez de queimar cota."""
+    """Permanent 4xx errors exit the retry loop and preserve quota."""
 
 
 class ProvedorGroq:
-    """Cliente HTTP do endpoint de chat completions da Groq.
+    """HTTP client for Groq chat completions.
 
-    Rede é tratada por `resiliencia.py`, nunca por `try/except` improvisado:
-    5xx e 429 entram no backoff; os demais 4xx não, porque repetir um pedido
-    malformado só gasta cota.
+    `resiliencia.py` handles networking errors. HTTP 5xx and 429 trigger backoff.
+    Other 4xx responses are permanent and retrying would consume quota.
     """
 
     id_sistema = "groq"
@@ -103,7 +96,7 @@ class ProvedorGroq:
 
     @classmethod
     def do_ambiente(cls, ambiente: Mapping[str, str] | None = None, **extras: Any) -> ProvedorGroq:
-        """Monta o provedor a partir do `.env`. Falta de chave falha no boot."""
+        """Build the provider from local settings. A missing key fails at startup."""
         amb = ambiente if ambiente is not None else os.environ
         return cls(
             chave=amb.get("GROQ_API_KEY", ""),
@@ -201,7 +194,7 @@ def _chamadas(brutas: Sequence[Mapping[str, Any]]) -> list[ChamadaDeTool]:
 
 
 def _argumentos(bruto: Any) -> dict[str, Any]:
-    """Converte o `arguments` da API em dict, sem esconder JSON quebrado."""
+    """Convert API `arguments` to a dictionary while preserving malformed JSON for validation."""
     if isinstance(bruto, dict):
         return bruto
     if not bruto:
@@ -215,7 +208,7 @@ def _argumentos(bruto: Any) -> dict[str, Any]:
 
 
 def mensagem_para_openai(mensagem: Mensagem) -> dict[str, Any]:
-    """Traduz uma `Mensagem` para o formato de `messages` da API OpenAI."""
+    """Convert a `Mensagem` to the OpenAI API messages format."""
     corpo: dict[str, Any] = {"role": mensagem.papel, "content": mensagem.conteudo}
     if mensagem.papel == "tool":
         corpo["tool_call_id"] = mensagem.id_chamada or ""
@@ -235,7 +228,7 @@ def mensagem_para_openai(mensagem: Mensagem) -> dict[str, Any]:
 
 
 def tool_para_openai(tool: EspecificacaoDeTool) -> dict[str, Any]:
-    """Traduz a especificação de tool para o bloco `tools` da API."""
+    """Convert a tool specification to the API's `tools` format."""
     return {
         "type": "function",
         "function": {

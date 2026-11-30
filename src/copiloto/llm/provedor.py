@@ -1,17 +1,14 @@
-"""O contrato que todo provedor de LLM cumpre (§3.2 do briefing).
+"""The shared LLM provider contract from section 3.2 of the briefing.
 
-Um `Protocol`, não uma classe base: o agente recebe algo que sabe `gerar` e não
-tem como saber quem atendeu. Isso é o que permite trocar o provedor primário sem
-tocar no grafo — e foi exatamente o que salvou o projeto quando o GitHub Models
-foi encerrado em 30/07/2026, no meio da execução.
+The `Protocol` lets the graph call `gerar` without depending on a concrete
+provider or inheriting a base class. This enabled the provider switch after
+the recorded GitHub Models shutdown on 2026-07-30.
 
-Os tipos aqui são deliberadamente pobres: papel, texto, chamada de tool e uso.
-É o mínimo comum entre as APIs no estilo OpenAI e o Ollama, e ficar no mínimo é
-o que impede um detalhe de um provedor de vazar para o resto do sistema.
+The types cover roles, text, tool calls, and usage, which are shared across
+OpenAI-style APIs and Ollama. Provider-specific details stay in adapters.
 
-`id_sistema` não é enfeite: é o atributo que a Fase 7 anexa a todo trace e que a
-Fase 9 consome para atribuir custo por sistema. Nasce aqui porque depois exigiria
-reprocessar trace.
+Phase 7 attaches `id_sistema` to traces. Phase 9 uses it to attribute costs
+per system. Capturing it at trace time avoids reprocessing traces later.
 """
 
 from __future__ import annotations
@@ -24,21 +21,20 @@ Papel = Literal["system", "user", "assistant", "tool"]
 
 
 class ErroDeProvedor(RuntimeError):
-    """O provedor não entregou resposta utilizável.
+    """The provider returned no usable response.
 
-    Falha de rede, HTTP de erro ou corpo que não casa com o formato esperado.
-    Não é o mesmo que argumento de tool inválido — esse é erro do modelo, e o
-    tratamento dele mora em `tools/registro.py`.
+    This covers network failures, HTTP errors, and unexpected response bodies.
+    Invalid tool arguments come from the model and are handled separately by
+    `tools/registro.py`.
     """
 
 
 @dataclass(frozen=True, slots=True)
 class ChamadaDeTool:
-    """Uma intenção do modelo de executar uma tool, ainda não validada.
+    """A model's request to execute a tool, before argument validation.
 
-    `argumentos` é o que o modelo mandou, cru. Se ele mandou lixo, o lixo chega
-    aqui intacto de propósito: quem julga é o Pydantic da tool, e o erro dessa
-    validação é o insumo do laço de autocorreção.
+    `argumentos` preserves the raw model output. The tool's Pydantic schema
+    validates it and supplies feedback for the correction loop.
     """
 
     id: str
@@ -48,7 +44,7 @@ class ChamadaDeTool:
 
 @dataclass(frozen=True, slots=True)
 class Mensagem:
-    """Uma linha da conversa, no mínimo comum entre as APIs."""
+    """A conversation message in the format shared across providers."""
 
     papel: Papel
     conteudo: str = ""
@@ -69,16 +65,16 @@ class Mensagem:
 
     @classmethod
     def resultado_de_tool(cls, id_chamada: str, conteudo: str) -> Mensagem:
-        """O retorno de uma tool, incluindo o erro estruturado de validação."""
+        """A tool result, including any structured validation error."""
         return cls(papel="tool", conteudo=conteudo, id_chamada=id_chamada)
 
 
 @dataclass(frozen=True, slots=True)
 class EspecificacaoDeTool:
-    """Como uma tool se apresenta ao modelo: nome, o que faz e o schema.
+    """A tool's public name, description, and schema for the model.
 
-    Vive na camada de LLM, e não em `tools/`, para que a dependência aponte numa
-    direção só: `tools` conhece o provedor, o provedor não conhece as tools.
+    This type lives in the LLM layer so the tools can depend on the provider
+    contract independently of concrete tools.
     """
 
     nome: str
@@ -88,7 +84,7 @@ class EspecificacaoDeTool:
 
 @dataclass(frozen=True, slots=True)
 class Uso:
-    """Tokens da chamada. Zero quando o provedor não informa."""
+    """Token counts for the call, or zero when the provider omits them."""
 
     tokens_entrada: int = 0
     tokens_saida: int = 0
@@ -96,7 +92,7 @@ class Uso:
 
 @dataclass(frozen=True, slots=True)
 class RespostaLLM:
-    """O que o agente recebe de volta, seja qual for o provedor."""
+    """The response returned to the agent by any provider."""
 
     conteudo: str = ""
     chamadas: tuple[ChamadaDeTool, ...] = ()
@@ -112,10 +108,10 @@ class RespostaLLM:
 
 @runtime_checkable
 class ProvedorLLM(Protocol):
-    """Gera uma resposta a partir de mensagens, opcionalmente com tools.
+    """Generate a response from conversation messages, optionally with tools.
 
-    `id_sistema` identifica a implementação no inventário da Fase 9 — é o `groq`,
-    `azure_openai` ou `ollama` que aparece no trace.
+    `id_sistema` identifies the Phase 9 inventory entry in traces, for example
+    `groq`, `azure_openai`, or `ollama`.
     """
 
     id_sistema: str

@@ -1,1 +1,1 @@
-"""Camada HTTP do copiloto (Fase 6): `/perguntar`, `/aprovar` e `/saude`."""
+"""HTTP endpoints for questions, approvals and health checks."""
